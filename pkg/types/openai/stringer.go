@@ -204,6 +204,9 @@ func (r ChatCompletionRequest) String() string {
 	if r.ReasoningEffort != nil {
 		fmt.Fprintf(w, "  ReasoningEffort: %s\n", *r.ReasoningEffort)
 	}
+	if r.ResponseFormat != nil {
+		fmt.Fprintf(w, "  ResponseFormat: type=%s\n", r.ResponseFormat.Type)
+	}
 	return fmt.Sprintf("(ChatCompletionRequest) {\n%s}", w.String())
 }
 
