@@ -853,6 +853,8 @@ func TestShardKeyConcurrency_Backoff(t *testing.T) {
 			RetryMaxCount: 3,
 			BackoffBase:   5 * time.Millisecond, // 5, 10, then capped at 10ms
 			BackoffMax:    10 * time.Millisecond,
+			// one request holds a single slot however many times it backs off
+			MaxBackoffInflight: 1,
 		}, nil)
 
 		start := time.Now()
@@ -863,6 +865,48 @@ func TestShardKeyConcurrency_Backoff(t *testing.T) {
 		assert.GreaterOrEqual(t, elapsed, 40*time.Millisecond, "expected backoff waits to fill most of the retry timeout")
 		assert.Less(t, elapsed, 100*time.Millisecond, "expected the backoff loop to stop near the retry timeout")
 		assert.GreaterOrEqual(t, calls.Load(), int32(3), "expected multiple capped backoff retries")
+		assert.Zero(t, lb.backoffInflight.Load(), "expected the backoff slot to be released when Process returns")
+	})
+
+	t.Run("requests beyond MaxBackoffInflight skip backoff and return the last error", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		defer mr.Close()
+		rd := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+
+		engineErr := errors.New("backend down")
+		items := []BackendItem{{
+			Name:   "only",
+			Weight: 1,
+			Engine: octollm.EngineFunc(func(*octollm.Request) (*octollm.Response, error) {
+				return nil, engineErr
+			}),
+		}}
+		lb := newLB(t, rd, items, &RetryConfig{
+			RetryTimeout:       5 * time.Second,
+			RetryMaxCount:      100,
+			BackoffBase:        2 * time.Second, // long enough that the first request stays in backoff
+			BackoffMax:         2 * time.Second,
+			MaxBackoffInflight: 1,
+		}, nil)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		firstDone := make(chan error, 1)
+		go func() {
+			_, err := lb.Process(testhelper.CreateTestRequest(testhelper.WithContext(ctx)))
+			firstDone <- err
+		}()
+		require.Eventually(t, func() bool { return lb.backoffInflight.Load() == 1 }, time.Second, time.Millisecond)
+
+		start := time.Now()
+		_, err := lb.Process(testhelper.CreateTestRequest())
+		require.ErrorIs(t, err, engineErr, "expected the last real error once the backoff cap is reached")
+		assert.Less(t, time.Since(start), 200*time.Millisecond, "expected no backoff wait beyond the cap")
+		assert.Equal(t, int64(1), lb.backoffInflight.Load(), "the rejected request must not keep a slot")
+
+		cancel()
+		require.ErrorIs(t, <-firstDone, context.Canceled)
+		assert.Zero(t, lb.backoffInflight.Load(), "expected the slot to be released when Process returns")
 	})
 
 	t.Run("backoff clears exclusions and retries a failed backend", func(t *testing.T) {

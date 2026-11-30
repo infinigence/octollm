@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand"
+	"sync/atomic"
 	"time"
 
 	"github.com/infinigence/octollm/pkg/engines/load-balancer/common"
@@ -35,6 +36,10 @@ type RetryConfig struct {
 	RetryMaxCount int           // defaults to len(backends)
 	BackoffBase   time.Duration // defaults to retryTimeout+1, meaning backoff retry is disabled
 	BackoffMax    time.Duration // defaults to backoffBase
+	// MaxBackoffInflight caps how many requests of one LB instance may be in the backoff path at once;
+	// beyond the cap a request skips backoff and returns its last error. 0 means no cap.
+	// A request takes a slot on its first backoff and releases it when Process returns.
+	MaxBackoffInflight int
 }
 
 // ShardKeyConcurrency implements a load balancer that:
@@ -49,6 +54,9 @@ type ShardKeyConcurrency struct {
 	redisClient      *redis.Client
 	rc               *RetryConfig
 	backendAdmission BackendAdmission
+
+	// backoffInflight counts requests holding a backoff slot, see RetryConfig.MaxBackoffInflight.
+	backoffInflight atomic.Int64
 }
 
 var _ octollm.Engine = (*ShardKeyConcurrency)(nil)
@@ -121,6 +129,16 @@ func NewShardKeyConcurrency(
 		rc:               &rc,
 		backendAdmission: backendAdmission,
 	}, nil
+}
+
+// tryEnterBackoff takes a backoff slot, failing when MaxBackoffInflight (> 0) slots are already taken.
+func (l *ShardKeyConcurrency) tryEnterBackoff() bool {
+	n := l.backoffInflight.Add(1)
+	if limit := l.rc.MaxBackoffInflight; limit > 0 && n > int64(limit) {
+		l.backoffInflight.Add(-1)
+		return false
+	}
+	return true
 }
 
 func (l *ShardKeyConcurrency) resolveAffinity(req *octollm.Request) ([]*prioritizedBackend, AffinityCommitFunc, error) {
@@ -235,6 +253,7 @@ func (l *ShardKeyConcurrency) Process(req *octollm.Request) (*octollm.Response, 
 	start := time.Now()
 	retryCount := 0
 	backoffCount := 0
+	inBackoff := false // whether this request holds a backoff slot
 	expectKind := common.CacheMiss
 	var lastRealResp *octollm.Response
 	var lastRealErr error
@@ -291,11 +310,16 @@ func (l *ShardKeyConcurrency) Process(req *octollm.Request) (*octollm.Response, 
 					backoffCount++
 				}
 				backoff += time.Duration(rand.Int63n(int64(l.rc.BackoffBase)))
-				if time.Since(start)+backoff < l.rc.RetryTimeout {
+				if time.Since(start)+backoff < l.rc.RetryTimeout && (inBackoff || l.tryEnterBackoff()) {
 					slog.WarnContext(req.Context(), fmt.Sprintf("[ShardKey Concurrency load balancer] no backend engine available, will backoff %v and retry (count %d)", backoff, retryCount))
-					if backoffCount == 1 {
+					if !inBackoff {
+						// hold the backoff slot until Process returns, however many times this request backs off
+						inBackoff = true
 						backoffWaitingRequestsGauge.WithLabelValues(modelName).Inc()
-						defer backoffWaitingRequestsGauge.WithLabelValues(modelName).Dec()
+						defer func() {
+							l.backoffInflight.Add(-1)
+							backoffWaitingRequestsGauge.WithLabelValues(modelName).Dec()
+						}()
 					}
 					select {
 					case <-req.Context().Done():
