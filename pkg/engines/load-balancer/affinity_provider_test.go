@@ -609,7 +609,7 @@ func TestShardKeyWeightedRoundRobin_WithAffinityProvider(t *testing.T) {
 			{Name: "A", Weight: 10, Engine: engineA},
 			{Name: "B", Weight: 5, Engine: engineB},
 		}),
-		time.Second, 3,
+		&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 3},
 		provider,
 		nil, newTestRedis(t))
 	require.NoError(t, err)
@@ -653,8 +653,7 @@ func TestShardKeyWeightedRoundRobin_WithAffinityProvider_RequestFailureDoesNotCo
 				return nil, errors.New("upstream failure")
 			}),
 		}}),
-		time.Second,
-		1,
+		&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 1},
 		provider,
 		nil, newTestRedis(t))
 	require.NoError(t, err)
@@ -705,8 +704,7 @@ func TestShardKeyLoadBalancers_AffinityProviderErrors(t *testing.T) {
 				calls++
 				return &octollm.Response{StatusCode: 200}, nil
 			})}}),
-			time.Second,
-			1,
+			&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 1},
 			affinityProviderFunc(func(*octollm.Request) ([]*PrioritizedBackend, AffinityCommitFunc, error) {
 				return nil, nil, providerErr
 			}),
@@ -750,8 +748,7 @@ func TestShardKeyLoadBalancers_AffinityCommitErrorDoesNotFailRequest(t *testing.
 			withTestConcurrencyKeys([]BackendItem{{Name: "svc-a", Weight: 1, Engine: octollm.EngineFunc(func(_ *octollm.Request) (*octollm.Response, error) {
 				return &octollm.Response{StatusCode: 200}, nil
 			})}}),
-			time.Second,
-			1,
+			&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 1},
 			provider,
 			nil, newTestRedis(t))
 		require.NoError(t, err)

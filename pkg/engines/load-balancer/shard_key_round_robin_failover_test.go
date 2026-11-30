@@ -73,7 +73,7 @@ func TestShardKeyWRR_HitKindAndLimiterFailover(t *testing.T) {
 	}
 	newWRR := func(t *testing.T, items []BackendItem, provider AffinityProvider, rd *redis.Client) *ShardKeyWeightedRoundRobin {
 		t.Helper()
-		lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(items), time.Second, 3, provider, nil, rd)
+		lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(items), &RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 3}, provider, nil, rd)
 		require.NoError(t, err)
 		return lb
 	}
@@ -259,7 +259,7 @@ func TestShardKeyWRR_HitKindAndLimiterFailover(t *testing.T) {
 			{Name: "a", Weight: 10, Engine: eng},
 			{Name: "b", Weight: 10, Engine: eng},
 		}
-		lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(items), 5*time.Millisecond, 10, nil, nil, rd)
+		lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(items), &RetryConfig{RetryTimeout: 5 * time.Millisecond, RetryMaxCount: 10}, nil, nil, rd)
 		require.NoError(t, err)
 
 		resp, err := lb.Process(testhelper.CreateTestRequest())
@@ -286,7 +286,7 @@ func TestShardKeyWRR_HitKindAndLimiterFailover(t *testing.T) {
 				return &octollm.Response{StatusCode: 200}, nil
 			})},
 		}
-		lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(items), 5*time.Millisecond, 10, nil, nil, rd)
+		lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(items), &RetryConfig{RetryTimeout: 5 * time.Millisecond, RetryMaxCount: 10}, nil, nil, rd)
 		require.NoError(t, err)
 		for _, backend := range lb.backends {
 			switch backend.name {
@@ -333,7 +333,7 @@ func TestShardKeyWRR_PLoadFailover(t *testing.T) {
 	}
 	newWRR := func(t *testing.T, items []BackendItem, provider AffinityProvider, rd *redis.Client) *ShardKeyWeightedRoundRobin {
 		t.Helper()
-		lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(items), time.Second, 3, provider, nil, rd)
+		lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(items), &RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 3}, provider, nil, rd)
 		require.NoError(t, err)
 		// Weak hints are not prioritized, so pin A ahead of B in WRR to keep the attempt order fixed.
 		for _, b := range lb.backends {

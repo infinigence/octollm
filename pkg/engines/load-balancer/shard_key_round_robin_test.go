@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,7 +59,7 @@ func TestNewShardKeyWeightedRoundRobin_Validation(t *testing.T) {
 	backendEngine := &stubEngine{}
 
 	// empty backends
-	_, err := NewShardKeyWeightedRoundRobin(nil, time.Second, 1, nil, nil, nil)
+	_, err := NewShardKeyWeightedRoundRobin(nil, &RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 1}, nil, nil, nil)
 	assert.Error(t, err)
 
 	// concurrency key is unused by WRR selection
@@ -66,7 +67,7 @@ func TestNewShardKeyWeightedRoundRobin_Validation(t *testing.T) {
 		[]BackendItem{
 			{Name: "b1", Weight: 1, Engine: backendEngine},
 		},
-		time.Second, 1, nil,
+		&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 1}, nil,
 		nil,
 		newTestRedis(t),
 	)
@@ -77,7 +78,7 @@ func TestNewShardKeyWeightedRoundRobin_Validation(t *testing.T) {
 		withTestConcurrencyKeys([]BackendItem{
 			{Name: "b1", Weight: -1, Engine: backendEngine},
 		}),
-		time.Second, 1, nil,
+		&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 1}, nil,
 		nil,
 		newTestRedis(t),
 	)
@@ -88,7 +89,7 @@ func TestNewShardKeyWeightedRoundRobin_Validation(t *testing.T) {
 		withTestConcurrencyKeys([]BackendItem{
 			{Name: "b1", Weight: 1, Layer: -1, Engine: backendEngine},
 		}),
-		time.Second, 1, nil,
+		&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 1}, nil,
 		nil,
 		newTestRedis(t),
 	)
@@ -100,8 +101,7 @@ func TestNewShardKeyWeightedRoundRobin_Validation(t *testing.T) {
 			{Name: "b1", Weight: 0, Engine: backendEngine},
 			{Name: "b2", Weight: 0, Engine: backendEngine},
 		}),
-		time.Second,
-		1,
+		&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 1},
 		nil,
 		nil,
 		newTestRedis(t),
@@ -144,7 +144,7 @@ func TestResolveAffinity_WithRedisAndTrim(t *testing.T) {
 		5*time.Minute,
 		backends,
 	)
-	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(backends), 5*time.Second, 5, provider, nil, client)
+	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(backends), &RetryConfig{RetryTimeout: 5 * time.Second, RetryMaxCount: 5}, provider, nil, client)
 	require.NoError(t, err)
 
 	ctx := context.Background()
@@ -201,7 +201,7 @@ func TestResolveAffinity_OnlyStrongCacheHits(t *testing.T) {
 		5*time.Minute,
 		backends,
 	)
-	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(backends), 5*time.Second, 5, provider, nil, client)
+	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(backends), &RetryConfig{RetryTimeout: 5 * time.Second, RetryMaxCount: 5}, provider, nil, client)
 	require.NoError(t, err)
 
 	ctx := context.Background()
@@ -355,7 +355,7 @@ func TestShardKeyWeightedRoundRobin_Process_SuccessAndRedisUpdate(t *testing.T) 
 		time.Minute,
 		backends,
 	)
-	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(backends), time.Second, 3, provider, nil, client)
+	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(backends), &RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 3}, provider, nil, client)
 	require.NoError(t, err)
 
 	req := newTestRequest(t)
@@ -393,8 +393,7 @@ func TestShardKeyWeightedRoundRobin_Process_RetryTimeout(t *testing.T) {
 		backends: []*shardKeyRoundRobinBackend{
 			{name: "backend1", weight: 1, engine: failEngine},
 		},
-		retryTimeout:  0,
-		retryMaxCount: 10,
+		rc: &RetryConfig{RetryTimeout: 0, RetryMaxCount: 10},
 	}
 
 	req := newTestRequest(t)
@@ -416,8 +415,8 @@ func TestShardKeyWeightedRoundRobin_Process_RetryMaxCount(t *testing.T) {
 		backends: []*shardKeyRoundRobinBackend{
 			{name: "backend1", weight: 1, engine: failEngine},
 		},
-		retryTimeout:  time.Hour,
-		retryMaxCount: 2,
+		// BackoffBase beyond RetryTimeout disables backoff, as the constructor default does
+		rc: &RetryConfig{RetryTimeout: time.Hour, RetryMaxCount: 2, BackoffBase: 2 * time.Hour, BackoffMax: 2 * time.Hour},
 	}
 
 	req := newTestRequest(t)
@@ -491,7 +490,7 @@ func TestShardKeyWeightedRoundRobin_Process_AllBackendExhausted(t *testing.T) {
 		return []string{"shard-key-1"}
 	}
 	provider := newPrimaryShardKeyProvider(t, shardKeyListFunc, rd, "shard-key:all-backend-exhausted", time.Minute, lbItems)
-	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(lbItems), time.Second, 5, provider, nil, rd)
+	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(lbItems), &RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 5}, provider, nil, rd)
 	require.NoError(t, err)
 
 	t.Run("all backends exhausted without shard key prioritization", func(t *testing.T) {
@@ -551,7 +550,7 @@ func TestShardKeyWeightedRoundRobin_Process_FailoverToLowerLayerBackend(t *testi
 		return []string{"shard-key-1"}
 	}
 	provider := newPrimaryShardKeyProvider(t, shardKeyListFunc, rd, "shard-key:failover-lower-layer", time.Minute, lbItems)
-	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(lbItems), time.Second, 5, provider, nil, rd)
+	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(lbItems), &RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 5}, provider, nil, rd)
 	require.NoError(t, err)
 
 	t.Run("higher-layer backends fail, lower-layer backend succeeds", func(t *testing.T) {
@@ -602,7 +601,7 @@ func TestShardKeyWeightedRoundRobin_Process_LowerLayerEngineNotFirstChoice(t *te
 		{Name: "C", Weight: 100, Layer: 0, Engine: stubC},
 	}
 
-	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(lbItems), time.Second, 5, nil, nil, newTestRedis(t)) // skip shard-key prioritized routing
+	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(lbItems), &RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 5}, nil, nil, newTestRedis(t)) // skip shard-key prioritized routing
 	require.NoError(t, err)
 
 	t.Run("WRR prefers higher-layer backends; lower layer not called when healthy alternatives exist", func(t *testing.T) {
@@ -630,7 +629,7 @@ func TestShardKeyWeightedRoundRobin_Process_LowerLayerEnginesCanBeLoadBalanced(t
 		{Name: "D", Weight: 1, Layer: 0, Engine: stubD},
 	}
 
-	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(lbItems), time.Second, 5, nil, nil, newTestRedis(t)) // skip shard-key prioritized routing
+	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(lbItems), &RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 5}, nil, nil, newTestRedis(t)) // skip shard-key prioritized routing
 	require.NoError(t, err)
 
 	t.Run("WRR failover to lower-layer backends load-balanced when all higher-layer backends fail", func(t *testing.T) {
@@ -671,7 +670,7 @@ func TestShardKeyWeightedRoundRobin_Process_Priority(t *testing.T) {
 	ctxC := context.WithValue(context.Background(), "selected-backend", "C")
 
 	provider := newPrimaryShardKeyProvider(t, shardKeyListFunc, rd, "shard-key:select-by-ctx", time.Minute, lbItems)
-	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(lbItems), time.Second, 5, provider, nil, rd)
+	lb, err := NewShardKeyWeightedRoundRobin(withTestConcurrencyKeys(lbItems), &RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 5}, provider, nil, rd)
 	require.NoError(t, err)
 
 	ctx := context.Background()
@@ -730,7 +729,7 @@ func TestShardKeyWeightedRoundRobin_Process_RouteMetricRecordsLastAttemptOnce(t 
 			{Name: "A", Weight: 1, Layer: 0, Engine: stubA},
 			{Name: "B", Weight: 1, Layer: 1, Engine: stubB},
 		}),
-		time.Second, 5,
+		&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 5},
 		affinityProviderFunc(func(*octollm.Request) ([]*PrioritizedBackend, AffinityCommitFunc, error) {
 			return []*PrioritizedBackend{{Name: "A", StrongCacheHit: true}}, nil, nil
 		}),
@@ -771,4 +770,130 @@ func routeCount(t *testing.T, expect, actual, model, backend string) float64 {
 		}
 	}
 	return 0
+}
+
+// TestShardKeyWeightedRoundRobin_Backoff covers the backoff retry path taken once every backend
+// has been tried: the balancer may wait BackoffBase (growing up to BackoffMax) within RetryTimeout,
+// then re-resolve affinity and retry the whole backend set.
+func TestShardKeyWeightedRoundRobin_Backoff(t *testing.T) {
+	errDown := errors.New("backend down")
+	// failingEngine fails its first failures calls (all calls when failures < 0), then succeeds.
+	failingEngine := func(calls *atomic.Int32, failures int32) octollm.Engine {
+		return octollm.EngineFunc(func(*octollm.Request) (*octollm.Response, error) {
+			if n := calls.Add(1); failures < 0 || n <= failures {
+				return nil, errDown
+			}
+			return &octollm.Response{StatusCode: 200}, nil
+		})
+	}
+	newLB := func(t *testing.T, items []BackendItem, rc *RetryConfig) *ShardKeyWeightedRoundRobin {
+		t.Helper()
+		lb, err := NewShardKeyWeightedRoundRobin(items, rc, nil, nil, newTestRedis(t))
+		require.NoError(t, err)
+		return lb
+	}
+
+	t.Run("backoff retries the whole set after every backend failed", func(t *testing.T) {
+		var callsA, callsB atomic.Int32
+		lb := newLB(t, []BackendItem{
+			{Name: "a", Weight: 1, Engine: failingEngine(&callsA, 1)},
+			{Name: "b", Weight: 1, Engine: failingEngine(&callsB, 1)},
+		}, &RetryConfig{
+			RetryTimeout:  time.Second,
+			RetryMaxCount: 10,
+			BackoffBase:   5 * time.Millisecond,
+			BackoffMax:    5 * time.Millisecond,
+		})
+
+		start := time.Now()
+		resp, err := lb.Process(testhelper.CreateTestRequest())
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, int32(3), callsA.Load()+callsB.Load(), "expected both backends to fail once, then one retry after the backoff")
+		assert.GreaterOrEqual(t, time.Since(start), 5*time.Millisecond, "expected at least one backoff wait")
+		assert.Zero(t, lb.backoffInflight.Load(), "expected the backoff slot to be released when Process returns")
+	})
+
+	t.Run("default backoff is disabled and returns the last error", func(t *testing.T) {
+		var callsA, callsB atomic.Int32
+		lb := newLB(t, []BackendItem{
+			{Name: "a", Weight: 1, Engine: failingEngine(&callsA, -1)},
+			{Name: "b", Weight: 1, Engine: failingEngine(&callsB, -1)},
+		}, &RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 10})
+
+		start := time.Now()
+		_, err := lb.Process(testhelper.CreateTestRequest())
+		require.ErrorIs(t, err, errDown)
+		assert.Equal(t, int32(1), callsA.Load())
+		assert.Equal(t, int32(1), callsB.Load())
+		assert.Less(t, time.Since(start), 200*time.Millisecond, "expected no backoff wait")
+	})
+
+	t.Run("RetryMaxCount defaults to the number of backends", func(t *testing.T) {
+		var callsA, callsB atomic.Int32
+		lb := newLB(t, []BackendItem{
+			{Name: "a", Weight: 1, Engine: failingEngine(&callsA, -1)},
+			{Name: "b", Weight: 1, Engine: failingEngine(&callsB, -1)},
+		}, &RetryConfig{
+			RetryTimeout: time.Second,
+			BackoffBase:  time.Millisecond,
+			BackoffMax:   time.Millisecond,
+		})
+
+		_, err := lb.Process(testhelper.CreateTestRequest())
+		require.ErrorIs(t, err, errDown)
+		assert.Equal(t, int32(2), callsA.Load()+callsB.Load(), "expected the count limit to stop before any backoff retry")
+	})
+
+	t.Run("context cancellation interrupts the backoff wait", func(t *testing.T) {
+		lb := newLB(t, []BackendItem{
+			{Name: "a", Weight: 1, Engine: failingEngine(new(atomic.Int32), -1)},
+		}, &RetryConfig{
+			RetryTimeout:  5 * time.Second,
+			RetryMaxCount: 10,
+			BackoffBase:   2 * time.Second, // long enough that cancellation, not the timer, must win
+			BackoffMax:    2 * time.Second,
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		time.AfterFunc(20*time.Millisecond, cancel)
+
+		start := time.Now()
+		_, err := lb.Process(testhelper.CreateTestRequest(testhelper.WithContext(ctx)))
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Less(t, time.Since(start), time.Second, "expected the cancelled context to interrupt the backoff wait")
+		assert.Zero(t, lb.backoffInflight.Load())
+	})
+
+	t.Run("requests beyond MaxBackoffInflight skip backoff and return the last error", func(t *testing.T) {
+		lb := newLB(t, []BackendItem{
+			{Name: "a", Weight: 1, Engine: failingEngine(new(atomic.Int32), -1)},
+		}, &RetryConfig{
+			RetryTimeout:       5 * time.Second,
+			RetryMaxCount:      100,
+			BackoffBase:        2 * time.Second, // long enough that the first request stays in backoff
+			BackoffMax:         2 * time.Second,
+			MaxBackoffInflight: 1,
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		firstDone := make(chan error, 1)
+		go func() {
+			_, err := lb.Process(testhelper.CreateTestRequest(testhelper.WithContext(ctx)))
+			firstDone <- err
+		}()
+		require.Eventually(t, func() bool { return lb.backoffInflight.Load() == 1 }, time.Second, time.Millisecond)
+
+		start := time.Now()
+		_, err := lb.Process(testhelper.CreateTestRequest())
+		require.ErrorIs(t, err, errDown, "expected the last real error once the backoff cap is reached")
+		assert.Less(t, time.Since(start), 200*time.Millisecond, "expected no backoff wait beyond the cap")
+		assert.Equal(t, int64(1), lb.backoffInflight.Load(), "the rejected request must not keep a slot")
+
+		cancel()
+		require.ErrorIs(t, <-firstDone, context.Canceled)
+		assert.Zero(t, lb.backoffInflight.Load(), "expected the slot to be released when Process returns")
+	})
 }

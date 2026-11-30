@@ -23,7 +23,7 @@ func TestNewShardKeyWeightedRoundRobin_LayerIsStored(t *testing.T) {
 			{Name: "b", Weight: 0, Layer: 0, Engine: e},
 			{Name: "d", Weight: 5, Layer: 2, Engine: e},
 		}),
-		time.Second, 1, nil, nil, newTestRedis(t),
+		&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 1}, nil, nil, newTestRedis(t),
 	)
 	require.NoError(t, err)
 	weights := map[string]int{}
@@ -139,7 +139,7 @@ func TestShardKeyWeightedRoundRobin_Process_LayerFailover(t *testing.T) {
 			{Name: "A", Weight: 1, Layer: 1, Engine: stubA},
 			{Name: "B", Weight: 1, Layer: 1, Engine: stubB},
 		}),
-		time.Second, 5, nil, nil, newTestRedis(t),
+		&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 5}, nil, nil, newTestRedis(t),
 	)
 	require.NoError(t, err)
 
@@ -163,7 +163,7 @@ func TestShardKeyWeightedRoundRobin_Process_LayerAdmissionDenyFallsToNextLayer(t
 			{Name: "A", Weight: 1, Layer: 1, Engine: stubA},
 			{Name: "C", Weight: 1, Layer: 0, Engine: stubC},
 		}),
-		time.Second, 1, nil, hook, newTestRedis(t),
+		&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 1}, nil, hook, newTestRedis(t),
 	)
 	require.NoError(t, err)
 
@@ -188,7 +188,7 @@ func TestShardKeyWeightedRoundRobin_Process_LayerWithAffinity(t *testing.T) {
 	})
 	getter := func(req *octollm.Request) []string { return []string{"k1", "k2"} }
 	provider := newPrimaryShardKeyProvider(t, getter, rd, "layer-test", time.Minute, lbItems)
-	lb, err := NewShardKeyWeightedRoundRobin(lbItems, time.Second, 5, provider, nil, rd)
+	lb, err := NewShardKeyWeightedRoundRobin(lbItems, &RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 5}, provider, nil, rd)
 	require.NoError(t, err)
 
 	ctx := context.Background()

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -37,10 +38,12 @@ type ShardKeyWeightedRoundRobin struct {
 
 	backends         []*shardKeyRoundRobinBackend
 	affinityProvider AffinityProvider
-	retryTimeout     time.Duration
-	retryMaxCount    int
+	rc               *RetryConfig
 	backendAdmission BackendAdmission
 	redisClient      *redis.Client
+
+	// backoffInflight counts requests holding a backoff slot, see RetryConfig.MaxBackoffInflight.
+	backoffInflight atomic.Int64
 }
 
 var _ octollm.Engine = (*ShardKeyWeightedRoundRobin)(nil)
@@ -49,12 +52,12 @@ var _ octollm.Engine = (*ShardKeyWeightedRoundRobin)(nil)
 //
 // Negative weights and layers are rejected. A nil affinityProvider disables affinity and uses
 // normal WRR. A nil backendAdmission skips admission checks and preserves current balancer
-// behavior.
+// behavior. retryConf follows the same rules as ShardKeyConcurrency: once every backend has been
+// tried, the balancer backs off and retries the whole set while within RetryTimeout.
 // redisClient is required by the constructor for call-site compatibility.
 func NewShardKeyWeightedRoundRobin(
 	backends []BackendItem,
-	retryTimeout time.Duration,
-	retryMaxCount int,
+	retryConf *RetryConfig,
 	affinityProvider AffinityProvider,
 	backendAdmission BackendAdmission,
 	redisClient *redis.Client,
@@ -87,14 +90,37 @@ func NewShardKeyWeightedRoundRobin(
 		}
 	}
 
+	rc := *retryConf
+	if rc.RetryTimeout <= 0 {
+		return nil, fmt.Errorf("retryConf.RetryTimeout must be > 0")
+	}
+	if rc.RetryMaxCount <= 0 {
+		rc.RetryMaxCount = len(wrrBackends)
+	}
+	if rc.BackoffBase <= 0 {
+		rc.BackoffBase = rc.RetryTimeout + time.Nanosecond
+	}
+	if rc.BackoffMax < rc.BackoffBase {
+		rc.BackoffMax = rc.BackoffBase
+	}
+
 	return &ShardKeyWeightedRoundRobin{
 		backends:         wrrBackends,
 		affinityProvider: affinityProvider,
-		retryTimeout:     retryTimeout,
-		retryMaxCount:    retryMaxCount,
+		rc:               &rc,
 		backendAdmission: backendAdmission,
 		redisClient:      redisClient,
 	}, nil
+}
+
+// tryEnterBackoff takes a backoff slot, failing when MaxBackoffInflight (> 0) slots are already taken.
+func (l *ShardKeyWeightedRoundRobin) tryEnterBackoff() bool {
+	n := l.backoffInflight.Add(1)
+	if limit := l.rc.MaxBackoffInflight; limit > 0 && n > int64(limit) {
+		l.backoffInflight.Add(-1)
+		return false
+	}
+	return true
 }
 
 // resolveAffinity maps provider candidates to the existing WRR backends so
@@ -150,6 +176,8 @@ func (l *ShardKeyWeightedRoundRobin) Process(req *octollm.Request) (*octollm.Res
 
 	start := time.Now()
 	retryCount := 0
+	backoffCount := 0
+	inBackoff := false // whether this request holds a backoff slot
 	expectKind := common.CacheMiss
 	var lastRealResp *octollm.Response
 	var lastRealErr error
@@ -177,6 +205,44 @@ func (l *ShardKeyWeightedRoundRobin) Process(req *octollm.Request) (*octollm.Res
 		}
 		selection := l.selectNextEngine(req.Context(), prioritizedName, excludeNames)
 		if selection == nil || selection.shardKeyRoundRobinBackend == nil || selection.shardKeyRoundRobinBackend.engine == nil {
+			// every backend has been tried, backoff and retry if within limits
+			if backoffCount > 30 {
+				backoffCount = 30 // cap backoff to avoid overflow
+			}
+			backoff := l.rc.BackoffBase * time.Duration(1<<backoffCount)
+			if backoff > l.rc.BackoffMax {
+				backoff = l.rc.BackoffMax
+			} else {
+				backoffCount++
+			}
+			backoff += time.Duration(rand.Int63n(int64(l.rc.BackoffBase)))
+			if time.Since(start)+backoff < l.rc.RetryTimeout && (inBackoff || l.tryEnterBackoff()) {
+				slog.WarnContext(req.Context(), fmt.Sprintf("[ShardKey WRR load balancer] no backend engine available, will backoff %v and retry (count %d)", backoff, retryCount))
+				if !inBackoff {
+					// hold the backoff slot until Process returns, however many times this request backs off
+					inBackoff = true
+					backoffWaitingRequestsGauge.WithLabelValues(modelName).Inc()
+					defer func() {
+						l.backoffInflight.Add(-1)
+						backoffWaitingRequestsGauge.WithLabelValues(modelName).Dec()
+					}()
+				}
+				select {
+				case <-req.Context().Done():
+					slog.WarnContext(req.Context(), fmt.Sprintf("[ShardKey WRR load balancer] request context error: %v", req.Context().Err()))
+					return nil, fmt.Errorf("request context error during LB backoff: %w", req.Context().Err())
+				case <-time.After(backoff):
+					// re-calculate prioritized backends on retry, in case the affinity provider has changed.
+					// and empty the excludeNames to allow all backends to be retried.
+					prioritizedBackends, commit, err = l.resolveAffinity(req)
+					if err != nil {
+						return nil, err
+					}
+					excludeNames = make(map[string]bool)
+					continue
+				}
+			}
+
 			if lastRealErr != nil {
 				slog.WarnContext(req.Context(), fmt.Sprintf("[ShardKey WRR load balancer] no backend engine available on failover, returning previous error: %v", lastRealErr))
 				cacheAwareRouteCounter.WithLabelValues(string(expectKind), string(lastActualKind), modelName, lastN).Inc()
@@ -256,21 +322,17 @@ func (l *ShardKeyWeightedRoundRobin) Process(req *octollm.Request) (*octollm.Res
 			cacheAwareRouteCounter.WithLabelValues(string(expectKind), string(actualKind), modelName, n).Inc()
 			return lastRealResp, lastRealErr
 		}
-		if time.Since(start) >= l.retryTimeout {
-			slog.WarnContext(req.Context(), fmt.Sprintf("[ShardKey WRR load balancer] retry period %v reached, return last resp and err", l.retryTimeout))
+		if time.Since(start) >= l.rc.RetryTimeout {
+			slog.WarnContext(req.Context(), fmt.Sprintf("[ShardKey WRR load balancer] retry period %v reached, return last resp and err", l.rc.RetryTimeout))
 			cacheAwareRouteCounter.WithLabelValues(string(expectKind), string(actualKind), modelName, n).Inc()
 			return lastRealResp, lastRealErr
 		}
-		if retryCount >= l.retryMaxCount {
-			slog.WarnContext(req.Context(), fmt.Sprintf("[ShardKey WRR load balancer] retry max count %d reached, return last resp and err", l.retryMaxCount))
+		if retryCount >= l.rc.RetryMaxCount {
+			slog.WarnContext(req.Context(), fmt.Sprintf("[ShardKey WRR load balancer] retry max count %d reached, return last resp and err", l.rc.RetryMaxCount))
 			cacheAwareRouteCounter.WithLabelValues(string(expectKind), string(actualKind), modelName, n).Inc()
 			return lastRealResp, lastRealErr
 		}
-		if len(excludeNames) >= len(l.backends) {
-			slog.WarnContext(req.Context(), "[ShardKey WRR load balancer] all backends have been tried, return last resp and err")
-			cacheAwareRouteCounter.WithLabelValues(string(expectKind), string(actualKind), modelName, n).Inc()
-			return lastRealResp, lastRealErr
-		}
+		// once every backend has been tried, the next selection finds none and takes the backoff path
 		slog.InfoContext(req.Context(),
 			fmt.Sprintf("[ShardKey WRR load balancer] backend %s failed, will retry, count %d, time %v", n, retryCount, time.Since(start)),
 			slog.String("backend_name", n),
