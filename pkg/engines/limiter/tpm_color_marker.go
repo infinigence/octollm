@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/infinigence/octollm/pkg/octollm"
@@ -31,6 +32,11 @@ type TPMColorMarkerEngine struct {
 	nameSpace   string
 	estimate    TokenEstimateFunc
 	next        octollm.Engine
+
+	// windowGauge, when non-nil, receives the tenant TPM window each
+	// admission read; set by WithTPMWindowGauge before the engine serves
+	// requests.
+	windowGauge prometheus.Gauge
 }
 
 var _ octollm.Engine = (*TPMColorMarkerEngine)(nil)
@@ -87,6 +93,29 @@ func (e *TPMColorMarkerEngine) WithTokenEstimate(fn TokenEstimateFunc) *TPMColor
 	return e
 }
 
+// WithTPMWindowGauge makes the marker report, at every admission, the tenant
+// TPM window it read to g, the current request's reservation included when it
+// was admitted. The marker has a single window, so g carries no priority: the
+// priority follows from the window and the rates. Labels and the gauge's
+// lifecycle belong to the host. Without it the marker records nothing. It
+// must be called before the engine serves requests.
+func (e *TPMColorMarkerEngine) WithTPMWindowGauge(g prometheus.Gauge) *TPMColorMarkerEngine {
+	e.windowGauge = g
+	return e
+}
+
+// recordTPMWindow observes the window an admission read, with this request's
+// reservation already added when admitted.
+func (e *TPMColorMarkerEngine) recordTPMWindow(tpm, reserved int64, admitted bool) {
+	if e.windowGauge == nil {
+		return
+	}
+	if admitted {
+		tpm += reserved
+	}
+	e.windowGauge.Set(float64(tpm))
+}
+
 func (e *TPMColorMarkerEngine) Process(req *octollm.Request) (*octollm.Response, error) {
 	ctx := req.Context()
 	if len(e.rates) == 0 {
@@ -101,6 +130,9 @@ func (e *TPMColorMarkerEngine) Process(req *octollm.Request) (*octollm.Response,
 		slog.ErrorContext(ctx, fmt.Sprintf("%s marker error: %v, key: %s", logPrefix, err, e.key))
 		return nil, err
 	}
+	// Observe the window this admission read, reservation included. Never
+	// fails the request.
+	e.recordTPMWindow(tpm[0], tokens, res != nil)
 	if res == nil {
 		slog.WarnContext(ctx, fmt.Sprintf("%s all tiers exhausted, key: %s, tpm: %d, rates: %v", logPrefix, e.key, tpm[0], e.rates))
 		recordMarkerDeny(req, 0)

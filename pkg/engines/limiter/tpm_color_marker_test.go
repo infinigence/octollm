@@ -274,6 +274,80 @@ func TestTPMColorMarker_SettlesReservation(t *testing.T) {
 	}
 }
 
+// windowGaugeRecorder is a prometheus.Gauge that keeps the last value Set.
+// Gauge methods other than Set are not used by the marker.
+type windowGaugeRecorder struct {
+	value float64
+	sets  int
+}
+
+func (r *windowGaugeRecorder) gauge() recordedGauge {
+	return recordedGauge{set: func(v float64) {
+		r.value = v
+		r.sets++
+	}}
+}
+
+func TestTPMColorMarker_WindowGauge(t *testing.T) {
+	tests := []struct {
+		name      string
+		window    int64
+		estimate  TokenEstimateFunc
+		wantErr   bool
+		wantValue float64
+	}{
+		{"admitted adds the reservation", 100, estimateOf(50), false, 150},
+		{"rejected reports the window as read", 1000, estimateOf(50), true, 1000},
+		{"no estimate reports the window as read", 100, nil, false, 100},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, client := newTPMTestRedis(t)
+			mustRecordTPM(t, client, "tenant", tt.window)
+
+			rec := &windowGaugeRecorder{}
+			e, err := NewTPMColorMarkerEngine(client, "tenant", []int{1000}, "ns", usageEngine(10, false))
+			require.NoError(t, err)
+			e.WithTokenEstimate(tt.estimate).WithTPMWindowGauge(rec.gauge())
+
+			resp, err := e.Process(newLimiterTestRequest(t))
+			if tt.wantErr {
+				assert.ErrorIs(t, err, ErrTPMRateLimitReached)
+			} else {
+				require.NoError(t, err)
+				closeResponse(t, resp)
+			}
+			assert.Equal(t, 1, rec.sets, "one observation per admission, none on settle")
+			assert.Equal(t, tt.wantValue, rec.value)
+		})
+	}
+}
+
+func TestTPMColorMarker_WindowGaugeSkippedOnRedisError(t *testing.T) {
+	mr, client := newTPMTestRedis(t)
+	rec := &windowGaugeRecorder{}
+	e, err := NewTPMColorMarkerEngine(client, "tenant", []int{100}, "ns", &nextStubEngine{})
+	require.NoError(t, err)
+	e.WithTPMWindowGauge(rec.gauge())
+	mr.Close()
+
+	_, err = e.Process(newLimiterTestRequest(t))
+	assert.Error(t, err)
+	assert.Zero(t, rec.sets)
+}
+
+func TestTPMColorMarker_WindowGaugeSkippedWithoutRates(t *testing.T) {
+	rec := &windowGaugeRecorder{}
+	e, err := NewTPMColorMarkerEngine(nil, "k", nil, "ns", usageEngine(10, false))
+	require.NoError(t, err)
+	e.WithTPMWindowGauge(rec.gauge())
+
+	resp, err := e.Process(newLimiterTestRequest(t))
+	require.NoError(t, err)
+	closeResponse(t, resp)
+	assert.Zero(t, rec.sets)
+}
+
 func TestTPMColorMarker_NoEstimateReservesNothing(t *testing.T) {
 	estimates := map[string]TokenEstimateFunc{
 		"error": func(*octollm.Request) (int64, error) {
