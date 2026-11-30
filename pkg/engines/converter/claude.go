@@ -154,8 +154,20 @@ func (e *ChatCompletionToClaudeMessages) convertRequestBody(ctx context.Context,
 
 	// Convert Messages
 	for _, msg := range src.Messages {
+		if msg == nil {
+			continue
+		}
 		role := msg.Role
-		if role == anthropic.MessageParamRoleUser {
+		if role == anthropic.MessageParamRoleSystem {
+			// Not part of the Anthropic spec, but some clients put system prompts in
+			// `messages`; keep them in place rather than dropping them.
+			if msg.Content != nil {
+				messages = append(messages, &openai.Message{
+					Role:    anthropic.MessageParamRoleSystem,
+					Content: openai.MessageContentString(msg.Content.ExtractText()),
+				})
+			}
+		} else if role == anthropic.MessageParamRoleUser {
 			var contentParts []*openai.MessageContentItem
 			switch content := msg.Content.(type) {
 			case anthropic.MessageContentString:
@@ -271,7 +283,13 @@ func (e *ChatCompletionToClaudeMessages) convertRequestBody(ctx context.Context,
 
 	// Convert Tools
 	for _, tool := range src.Tools {
-		if tool.Name == "" {
+		if tool == nil || tool.Name == "" {
+			continue
+		}
+		// Anthropic-defined tools (web_search_20250305, code_execution_*, ...) carry
+		// a versioned type and are run by the Anthropic server, which a
+		// chat/completions backend cannot do; only client tools become functions.
+		if tool.Type != "" && tool.Type != "custom" {
 			continue
 		}
 		dst.Tools = append(dst.Tools, &openai.Tool{
