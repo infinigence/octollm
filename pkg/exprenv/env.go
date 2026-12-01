@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/infinigence/octollm/pkg/octollm"
+	"github.com/tidwall/gjson"
 )
 
 type exprEnv struct {
@@ -85,6 +86,20 @@ func (r *requestExprEnv) RawReq() map[string]any {
 
 	r.rawReq = rawReq
 	return rawReq
+}
+
+// RawReqField reads a GJSON path from the current request body. It returns nil
+// for a missing path, JSON null, or an unavailable body. Only the selected
+// value is decoded into Go values. The lookup assumes well-formed JSON.
+func (r *requestExprEnv) RawReqField(path string) any {
+	if r.req == nil || r.req.Body == nil {
+		return nil
+	}
+	b, err := r.req.Body.Bytes()
+	if err != nil {
+		return nil
+	}
+	return gjson.GetBytes(b, path).Value()
 }
 
 // Context allows retrieving values from the request context by key. It returns nil if the key does not exist.
