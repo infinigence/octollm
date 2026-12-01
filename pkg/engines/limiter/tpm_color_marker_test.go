@@ -274,41 +274,32 @@ func TestTPMColorMarker_SettlesReservation(t *testing.T) {
 	}
 }
 
-// windowGaugeRecorder is a prometheus.Gauge that keeps the last value Set.
-// Gauge methods other than Set are not used by the marker.
-type windowGaugeRecorder struct {
-	value float64
-	sets  int
-}
-
-func (r *windowGaugeRecorder) gauge() recordedGauge {
-	return recordedGauge{set: func(v float64) {
-		r.value = v
-		r.sets++
-	}}
-}
-
 func TestTPMColorMarker_WindowGauge(t *testing.T) {
+	// Bands [1000, 600, 300]: TPM below 1000 -> priority 2, below 1600 -> 1,
+	// below 1900 -> 0, otherwise rejected.
+	rates := []int{1000, 600, 300}
 	tests := []struct {
-		name      string
-		window    int64
-		estimate  TokenEstimateFunc
-		wantErr   bool
-		wantValue float64
+		name     string
+		window   int64
+		estimate TokenEstimateFunc
+		wantErr  bool
+		want     recordedGauges
 	}{
-		{"admitted adds the reservation", 100, estimateOf(50), false, 150},
-		{"rejected reports the window as read", 1000, estimateOf(50), true, 1000},
-		{"no estimate reports the window as read", 100, nil, false, 100},
+		{"admitted adds the reservation", 100, estimateOf(50), false, recordedGauges{"2": 150}},
+		{"band is read before the reservation", 990, estimateOf(50), false, recordedGauges{"2": 1040}},
+		{"second band", 1200, estimateOf(50), false, recordedGauges{"1": 1250}},
+		{"rejected reports the window as read under exhausted", 1900, estimateOf(50), true, recordedGauges{TPMWindowPriorityExhausted: 1900}},
+		{"no estimate reports the window as read", 100, nil, false, recordedGauges{"2": 100}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, client := newTPMTestRedis(t)
 			mustRecordTPM(t, client, "tenant", tt.window)
 
-			rec := &windowGaugeRecorder{}
-			e, err := NewTPMColorMarkerEngine(client, "tenant", []int{1000}, "ns", usageEngine(10, false))
+			gauges := recordedGauges{}
+			e, err := NewTPMColorMarkerEngine(client, "tenant", rates, "ns", usageEngine(10, false))
 			require.NoError(t, err)
-			e.WithTokenEstimate(tt.estimate).WithTPMWindowGauge(rec.gauge())
+			e.WithTokenEstimate(tt.estimate).WithTPMWindowGauge(gauges)
 
 			resp, err := e.Process(newLimiterTestRequest(t))
 			if tt.wantErr {
@@ -317,35 +308,35 @@ func TestTPMColorMarker_WindowGauge(t *testing.T) {
 				require.NoError(t, err)
 				closeResponse(t, resp)
 			}
-			assert.Equal(t, 1, rec.sets, "one observation per admission, none on settle")
-			assert.Equal(t, tt.wantValue, rec.value)
+			// Settling on close does not write the gauge again.
+			assert.Equal(t, tt.want, gauges)
 		})
 	}
 }
 
 func TestTPMColorMarker_WindowGaugeSkippedOnRedisError(t *testing.T) {
 	mr, client := newTPMTestRedis(t)
-	rec := &windowGaugeRecorder{}
+	gauges := recordedGauges{}
 	e, err := NewTPMColorMarkerEngine(client, "tenant", []int{100}, "ns", &nextStubEngine{})
 	require.NoError(t, err)
-	e.WithTPMWindowGauge(rec.gauge())
+	e.WithTPMWindowGauge(gauges)
 	mr.Close()
 
 	_, err = e.Process(newLimiterTestRequest(t))
 	assert.Error(t, err)
-	assert.Zero(t, rec.sets)
+	assert.Empty(t, gauges)
 }
 
 func TestTPMColorMarker_WindowGaugeSkippedWithoutRates(t *testing.T) {
-	rec := &windowGaugeRecorder{}
+	gauges := recordedGauges{}
 	e, err := NewTPMColorMarkerEngine(nil, "k", nil, "ns", usageEngine(10, false))
 	require.NoError(t, err)
-	e.WithTPMWindowGauge(rec.gauge())
+	e.WithTPMWindowGauge(gauges)
 
 	resp, err := e.Process(newLimiterTestRequest(t))
 	require.NoError(t, err)
 	closeResponse(t, resp)
-	assert.Zero(t, rec.sets)
+	assert.Empty(t, gauges)
 }
 
 func TestTPMColorMarker_NoEstimateReservesNothing(t *testing.T) {
