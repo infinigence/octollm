@@ -9,9 +9,18 @@ All expressions run in the same environment. The top-level variable is `req`, wh
 | Method | Return Type | Description |
 |--------|------------|-------------|
 | `req.RawReq()` | `map[string]any` | Request body as JSON map, lazily parsed and cached |
+| `req.RawReqField("path")` | `any` | Read a GJSON path from the request body and decode the selected value |
 | `req.Context("key")` | `any` | Read a value from the request context |
 | `req.Feature("name")` | `any` | Invoke a registered feature extractor (see below) |
 | `req.Header("key")` | `string` | Read a header from the received HTTP request (empty string if absent) |
+
+Use `req.RawReqField("messages.0.role")` to read a nested field or
+`req.RawReqField("temperature") ?? 1.0` to supply a default for a missing or
+null value. Array indexes in GJSON paths start at zero. The method returns
+booleans as `bool`, numbers as `float64`, strings as `string`, objects as
+`map[string]any`, and arrays as `[]any`. Missing paths, JSON null, and unavailable
+bodies return `nil`. The lookup assumes well-formed JSON. Bind a value with `let`
+when an expression uses it more than once to avoid repeating the lookup.
 
 ---
 
