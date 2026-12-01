@@ -274,6 +274,71 @@ func TestTPMColorMarker_SettlesReservation(t *testing.T) {
 	}
 }
 
+func TestTPMColorMarker_WindowGauge(t *testing.T) {
+	// Bands [1000, 600, 300]: TPM below 1000 -> priority 2, below 1600 -> 1,
+	// below 1900 -> 0, otherwise rejected.
+	rates := []int{1000, 600, 300}
+	tests := []struct {
+		name     string
+		window   int64
+		estimate TokenEstimateFunc
+		wantErr  bool
+		want     recordedGauges
+	}{
+		{"admitted adds the reservation", 100, estimateOf(50), false, recordedGauges{"2": 150}},
+		{"band is read before the reservation", 990, estimateOf(50), false, recordedGauges{"2": 1040}},
+		{"second band", 1200, estimateOf(50), false, recordedGauges{"1": 1250}},
+		{"rejected reports the window as read under exhausted", 1900, estimateOf(50), true, recordedGauges{TPMWindowPriorityExhausted: 1900}},
+		{"no estimate reports the window as read", 100, nil, false, recordedGauges{"2": 100}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, client := newTPMTestRedis(t)
+			mustRecordTPM(t, client, "tenant", tt.window)
+
+			gauges := recordedGauges{}
+			e, err := NewTPMColorMarkerEngine(client, "tenant", rates, "ns", usageEngine(10, false))
+			require.NoError(t, err)
+			e.WithTokenEstimate(tt.estimate).WithTPMWindowGauge(gauges)
+
+			resp, err := e.Process(newLimiterTestRequest(t))
+			if tt.wantErr {
+				assert.ErrorIs(t, err, ErrTPMRateLimitReached)
+			} else {
+				require.NoError(t, err)
+				closeResponse(t, resp)
+			}
+			// Settling on close does not write the gauge again.
+			assert.Equal(t, tt.want, gauges)
+		})
+	}
+}
+
+func TestTPMColorMarker_WindowGaugeSkippedOnRedisError(t *testing.T) {
+	mr, client := newTPMTestRedis(t)
+	gauges := recordedGauges{}
+	e, err := NewTPMColorMarkerEngine(client, "tenant", []int{100}, "ns", &nextStubEngine{})
+	require.NoError(t, err)
+	e.WithTPMWindowGauge(gauges)
+	mr.Close()
+
+	_, err = e.Process(newLimiterTestRequest(t))
+	assert.Error(t, err)
+	assert.Empty(t, gauges)
+}
+
+func TestTPMColorMarker_WindowGaugeSkippedWithoutRates(t *testing.T) {
+	gauges := recordedGauges{}
+	e, err := NewTPMColorMarkerEngine(nil, "k", nil, "ns", usageEngine(10, false))
+	require.NoError(t, err)
+	e.WithTPMWindowGauge(gauges)
+
+	resp, err := e.Process(newLimiterTestRequest(t))
+	require.NoError(t, err)
+	closeResponse(t, resp)
+	assert.Empty(t, gauges)
+}
+
 func TestTPMColorMarker_NoEstimateReservesNothing(t *testing.T) {
 	estimates := map[string]TokenEstimateFunc{
 		"error": func(*octollm.Request) (int64, error) {

@@ -3,6 +3,7 @@ package limiter
 import (
 	"fmt"
 	"log/slog"
+	"strconv"
 
 	"github.com/redis/go-redis/v9"
 
@@ -31,9 +32,19 @@ type TPMColorMarkerEngine struct {
 	nameSpace   string
 	estimate    TokenEstimateFunc
 	next        octollm.Engine
+
+	// windowGauge, when non-nil, receives the tenant TPM window each
+	// admission read; set by WithTPMWindowGauge before the engine serves
+	// requests.
+	windowGauge PriorityGauge
 }
 
 var _ octollm.Engine = (*TPMColorMarkerEngine)(nil)
+
+// TPMWindowPriorityExhausted is the priority label value a TPMColorMarkerEngine
+// reports its window under when a request is rejected: every band is used up,
+// so the request has no priority.
+const TPMWindowPriorityExhausted = "exhausted"
 
 // NewTPMColorMarkerEngine creates a multi-tier TPM-based marker with priority assignment.
 //
@@ -87,6 +98,32 @@ func (e *TPMColorMarkerEngine) WithTokenEstimate(fn TokenEstimateFunc) *TPMColor
 	return e
 }
 
+// WithTPMWindowGauge makes the marker report, at every admission, the tenant
+// TPM window it read to g, the current request's reservation included when it
+// was admitted. The priority label is the band the request was marked with,
+// computed from the window before the reservation, so the value may exceed
+// that band's ceiling by the reservation; a rejected request reports under
+// TPMWindowPriorityExhausted. The marker has a single window: the priority
+// label only tells which band each observation fell in. Every other label and
+// the gauge's lifecycle belong to the host. Without it the marker records
+// nothing. It must be called before the engine serves requests.
+func (e *TPMColorMarkerEngine) WithTPMWindowGauge(g PriorityGauge) *TPMColorMarkerEngine {
+	e.windowGauge = g
+	return e
+}
+
+// recordTPMWindow observes the window an admission read under priority, with
+// this request's reservation already added when admitted.
+func (e *TPMColorMarkerEngine) recordTPMWindow(priority string, tpm, reserved int64, admitted bool) {
+	if e.windowGauge == nil {
+		return
+	}
+	if admitted {
+		tpm += reserved
+	}
+	e.windowGauge.WithPriority(priority).Set(float64(tpm))
+}
+
 func (e *TPMColorMarkerEngine) Process(req *octollm.Request) (*octollm.Response, error) {
 	ctx := req.Context()
 	if len(e.rates) == 0 {
@@ -101,13 +138,17 @@ func (e *TPMColorMarkerEngine) Process(req *octollm.Request) (*octollm.Response,
 		slog.ErrorContext(ctx, fmt.Sprintf("%s marker error: %v, key: %s", logPrefix, err, e.key))
 		return nil, err
 	}
+	// Observe the window this admission read, reservation included when
+	// admitted. Never fails the request.
 	if res == nil {
+		e.recordTPMWindow(TPMWindowPriorityExhausted, tpm[0], tokens, false)
 		slog.WarnContext(ctx, fmt.Sprintf("%s all tiers exhausted, key: %s, tpm: %d, rates: %v", logPrefix, e.key, tpm[0], e.rates))
 		recordMarkerDeny(req, 0)
 		return nil, ErrTPMRateLimitReached
 	}
 	// Admitted means tpm is below the sum of rates, so a band is found.
 	priority, _ := tpmMarkerPriority(e.rates, tpm[0])
+	e.recordTPMWindow(strconv.Itoa(priority), tpm[0], tokens, true)
 	req = req.WithContext(setPriorityToContext(ctx, e.nameSpace, priority))
 	recordMarkerAllow(req, priority)
 	slog.InfoContext(ctx, fmt.Sprintf("%s marked priority %d, key: %s, tpm: %d, reserved: %d, rates: %v", logPrefix, priority, e.key, tpm[0], tokens, e.rates))
