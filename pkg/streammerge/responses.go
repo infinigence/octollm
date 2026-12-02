@@ -284,14 +284,36 @@ func mergeResponsesInputTokenDetails(dst, src *openai.ResponsesInputTokenDetails
 		return dst
 	}
 	if dst == nil {
-		cp := *src
-		return &cp
+		// Start from a fresh object rather than copying src wholesale: a shallow
+		// copy would share the nested CacheWriteTokensDetails with the event, so
+		// merging a later event would mutate the earlier event's parsed body.
+		dst = &openai.ResponsesInputTokenDetails{}
 	}
 	if src.CachedTokens != nil {
 		dst.CachedTokens = src.CachedTokens
 	}
 	if src.CacheWriteTokens != nil {
 		dst.CacheWriteTokens = src.CacheWriteTokens
+	}
+	dst.CacheWriteTokensDetails = mergeResponsesCacheWriteTokensDetails(dst.CacheWriteTokensDetails, src.CacheWriteTokensDetails)
+	return dst
+}
+
+// mergeResponsesCacheWriteTokensDetails overlays the non-nil TTL buckets from
+// src onto dst.
+func mergeResponsesCacheWriteTokensDetails(dst, src *openai.ResponsesCacheWriteTokensDetails) *openai.ResponsesCacheWriteTokensDetails {
+	if src == nil {
+		return dst
+	}
+	if dst == nil {
+		cp := *src
+		return &cp
+	}
+	if src.TTL30mTokens != nil {
+		dst.TTL30mTokens = src.TTL30mTokens
+	}
+	if src.TTL12hTokens != nil {
+		dst.TTL12hTokens = src.TTL12hTokens
 	}
 	return dst
 }

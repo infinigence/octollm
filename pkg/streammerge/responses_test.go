@@ -145,6 +145,32 @@ func TestResponsesMerger_UsageSplitAcrossEvents(t *testing.T) {
 	}, `{"id":"c9","object":"response","status":"completed","model":"gpt-4o","output":[{"id":"msg_0","type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15,"input_tokens_details":{"cached_tokens":8,"cache_write_tokens":2},"output_tokens_details":{"reasoning_tokens":1}}}`)
 }
 
+// A snapshot that repeats cache_write_tokens_details with only one TTL bucket
+// must keep the bucket an earlier snapshot reported.
+func TestResponsesMerger_CacheWriteTTLSplitAcrossEvents(t *testing.T) {
+	runResponsesMerge(t, []string{
+		`{"type":"response.in_progress","response":{"id":"c10","object":"response","status":"in_progress","model":"gpt-6.2-sol","usage":{"input_tokens":12000,"output_tokens":0,"total_tokens":0,"input_tokens_details":{"cached_tokens":4000,"cache_write_tokens":7000,"cache_write_tokens_details":{"ttl_30m_tokens":3000}}}}}`,
+		`{"type":"response.completed","response":{"id":"c10","object":"response","status":"completed","model":"gpt-6.2-sol","usage":{"output_tokens":3,"total_tokens":12003,"input_tokens_details":{"cache_write_tokens_details":{"ttl_12h_tokens":4000}}}}}`,
+	}, `{"id":"c10","object":"response","status":"completed","model":"gpt-6.2-sol","usage":{"input_tokens":12000,"output_tokens":3,"total_tokens":12003,"input_tokens_details":{"cached_tokens":4000,"cache_write_tokens":7000,"cache_write_tokens_details":{"ttl_30m_tokens":3000,"ttl_12h_tokens":4000}}}}`)
+}
+
+// Merging a later snapshot must not write through to an earlier event's parsed
+// cache_write_tokens_details.
+func TestMergeResponsesUsage_DoesNotAliasCacheWriteDetails(t *testing.T) {
+	ttl30m, ttl12h := 3, 4
+	first := &openai.ResponsesUsage{InputTokensDetails: &openai.ResponsesInputTokenDetails{
+		CacheWriteTokensDetails: &openai.ResponsesCacheWriteTokensDetails{TTL30mTokens: &ttl30m}}}
+	second := &openai.ResponsesUsage{InputTokensDetails: &openai.ResponsesInputTokenDetails{
+		CacheWriteTokensDetails: &openai.ResponsesCacheWriteTokensDetails{TTL12hTokens: &ttl12h}}}
+
+	merged := mergeResponsesUsage(nil, first)
+	merged = mergeResponsesUsage(merged, second)
+
+	require.Equal(t, &openai.ResponsesCacheWriteTokensDetails{TTL30mTokens: &ttl30m, TTL12hTokens: &ttl12h},
+		merged.InputTokensDetails.CacheWriteTokensDetails)
+	require.Nil(t, first.InputTokensDetails.CacheWriteTokensDetails.TTL12hTokens)
+}
+
 // A stream that carries no per-item events at all still yields the output the
 // terminal snapshot reported.
 func TestResponsesMerger_SnapshotOnlyOutput(t *testing.T) {

@@ -435,6 +435,14 @@ func responsesUsageString(u *ResponsesUsage) string {
 		if d.CacheWriteTokens != nil && *d.CacheWriteTokens > 0 {
 			fmt.Fprintf(w, ", cache_write=%d", *d.CacheWriteTokens)
 		}
+		if c := d.CacheWriteTokensDetails; c != nil {
+			if c.TTL30mTokens != nil && *c.TTL30mTokens > 0 {
+				fmt.Fprintf(w, ", cache_write_30m=%d", *c.TTL30mTokens)
+			}
+			if c.TTL12hTokens != nil && *c.TTL12hTokens > 0 {
+				fmt.Fprintf(w, ", cache_write_12h=%d", *c.TTL12hTokens)
+			}
+		}
 	}
 	if d := u.OutputTokensDetails; d != nil && d.ReasoningTokens != nil && *d.ReasoningTokens > 0 {
 		fmt.Fprintf(w, ", reasoning=%d", *d.ReasoningTokens)

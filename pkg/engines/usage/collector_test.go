@@ -201,6 +201,16 @@ func TestCollector_Stream(t *testing.T) {
 			count: 2,
 		},
 		{
+			name: "responses usage with cache write ttl split",
+			next: streamEngine[openai.ResponseStreamChunk](
+				`{"type":"response.completed","response":{"id":"r1","object":"response","output":[],"usage":{"input_tokens":12000,"output_tokens":3,"total_tokens":12003,"input_tokens_details":{"cached_tokens":4000,"cache_write_tokens":7000,"cache_write_tokens_details":{"ttl_30m_tokens":3000,"ttl_12h_tokens":4000}}}}}`,
+			),
+			want: &Responses{InputTokens: 12000, OutputTokens: 3, TotalTokens: 12003,
+				InputTokensDetails: &openai.ResponsesInputTokenDetails{CachedTokens: ptr(4000), CacheWriteTokens: ptr(7000),
+					CacheWriteTokensDetails: &openai.ResponsesCacheWriteTokensDetails{TTL30mTokens: ptr(3000), TTL12hTokens: ptr(4000)}}},
+			count: 1,
+		},
+		{
 			name: "vertex keeps the latest cumulative report",
 			next: streamEngine[vertex.StreamGenerateContentResponse](
 				`{"candidates":[],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":1}}`,

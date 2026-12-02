@@ -108,6 +108,18 @@ func TestAccumulate(t *testing.T) {
 				InputTokensDetails: &openai.ResponsesInputTokenDetails{CachedTokens: ptr(6)}},
 		},
 		{
+			name: "responses overlays cache write ttl buckets",
+			prev: &Responses{InputTokens: 12000,
+				InputTokensDetails: &openai.ResponsesInputTokenDetails{CachedTokens: ptr(4000), CacheWriteTokens: ptr(7000),
+					CacheWriteTokensDetails: &openai.ResponsesCacheWriteTokensDetails{TTL30mTokens: ptr(3000), TTL12hTokens: ptr(4000)}}},
+			later: &Responses{OutputTokens: 5,
+				InputTokensDetails: &openai.ResponsesInputTokenDetails{
+					CacheWriteTokensDetails: &openai.ResponsesCacheWriteTokensDetails{TTL30mTokens: ptr(0)}}},
+			want: &Responses{InputTokens: 12000, OutputTokens: 5,
+				InputTokensDetails: &openai.ResponsesInputTokenDetails{CachedTokens: ptr(4000), CacheWriteTokens: ptr(7000),
+					CacheWriteTokensDetails: &openai.ResponsesCacheWriteTokensDetails{TTL30mTokens: ptr(0), TTL12hTokens: ptr(4000)}}},
+		},
+		{
 			name: "claude message_delta keeps message_start input and cache counts",
 			prev: &Claude{InputTokens: ptr[int64](5), OutputTokens: ptr[int64](1),
 				CacheReadInputTokens: ptr[int64](50), CacheCreationInputTokens: ptr[int64](40),
@@ -180,12 +192,14 @@ func TestAccumulate_DoesNotModifyInputs(t *testing.T) {
 			name: "responses",
 			prev: func() Usage {
 				return &Responses{InputTokens: 20,
-					InputTokensDetails:  &openai.ResponsesInputTokenDetails{CachedTokens: ptr(6)},
+					InputTokensDetails: &openai.ResponsesInputTokenDetails{CachedTokens: ptr(6),
+						CacheWriteTokensDetails: &openai.ResponsesCacheWriteTokensDetails{TTL30mTokens: ptr(3)}},
 					OutputTokensDetails: &openai.ResponsesOutputTokenDetails{ReasoningTokens: ptr(1)}}
 			},
 			later: func() Usage {
 				return &Responses{OutputTokens: 3,
-					InputTokensDetails:  &openai.ResponsesInputTokenDetails{CacheWriteTokens: ptr(2)},
+					InputTokensDetails: &openai.ResponsesInputTokenDetails{CacheWriteTokens: ptr(2),
+						CacheWriteTokensDetails: &openai.ResponsesCacheWriteTokensDetails{TTL12hTokens: ptr(4)}},
 					OutputTokensDetails: &openai.ResponsesOutputTokenDetails{ReasoningTokens: ptr(2)}}
 			},
 		},
