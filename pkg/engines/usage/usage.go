@@ -101,6 +101,12 @@ func (u *Responses) Accumulate(later Usage) Usage {
 		func(p, l openai.ResponsesInputTokenDetails) openai.ResponsesInputTokenDetails {
 			p.CachedTokens = overlay(p.CachedTokens, l.CachedTokens)
 			p.CacheWriteTokens = overlay(p.CacheWriteTokens, l.CacheWriteTokens)
+			p.CacheWriteTokensDetails = overlayStruct(p.CacheWriteTokensDetails, l.CacheWriteTokensDetails,
+				func(p, l openai.ResponsesCacheWriteTokensDetails) openai.ResponsesCacheWriteTokensDetails {
+					p.TTL30mTokens = overlay(p.TTL30mTokens, l.TTL30mTokens)
+					p.TTL12hTokens = overlay(p.TTL12hTokens, l.TTL12hTokens)
+					return p
+				})
 			return p
 		})
 	m.OutputTokensDetails = overlayStruct(u.OutputTokensDetails, l.OutputTokensDetails,
