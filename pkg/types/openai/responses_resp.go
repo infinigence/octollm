@@ -109,6 +109,21 @@ type ResponsesInputTokenDetails struct {
 	// CacheWriteTokens is the prompt-caching write count: tokens that were
 	// written into the cache by this request rather than read from it.
 	CacheWriteTokens *int `json:"cache_write_tokens,omitempty"`
+
+	// CacheWriteTokensDetails splits CacheWriteTokens by cache TTL. Only sent
+	// by models that support prompt_cache_options; the buckets are disjoint and
+	// sum to CacheWriteTokens.
+	CacheWriteTokensDetails *ResponsesCacheWriteTokensDetails `json:"cache_write_tokens_details,omitempty"`
+}
+
+// ResponsesCacheWriteTokensDetails splits cache-write input tokens by the TTL
+// of the cache entry they were written to. Upgrading a live 30m entry to 12h
+// counts as a new 12h write.
+type ResponsesCacheWriteTokensDetails struct {
+	// TTL30mTokens are tokens written to a 30-minute cache entry.
+	TTL30mTokens *int `json:"ttl_30m_tokens,omitempty"`
+	// TTL12hTokens are tokens written to a 12-hour cache entry.
+	TTL12hTokens *int `json:"ttl_12h_tokens,omitempty"`
 }
 
 // ResponsesOutputTokenDetails breaks down output tokens (e.g. reasoning).

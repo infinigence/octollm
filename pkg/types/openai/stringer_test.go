@@ -674,6 +674,29 @@ func TestResponsesResponse_String(t *testing.T) {
 }`,
 		},
 		{
+			name: "usage with cache write ttl split",
+			json: `{
+				"id": "resp_3",
+				"output": [],
+				"usage": {
+					"input_tokens": 12000,
+					"output_tokens": 5,
+					"total_tokens": 12005,
+					"input_tokens_details": {
+						"cached_tokens": 4000,
+						"cache_write_tokens": 7000,
+						"cache_write_tokens_details": {"ttl_30m_tokens": 3000, "ttl_12h_tokens": 4000}
+					}
+				}
+			}`,
+			expected: `(ResponsesResponse) {
+  ID: "resp_3"
+  Created: 0
+  Output: len(0)
+  Usage: input=12000, output=5, total=12005, cached=4000, cache_write=7000, cache_write_30m=3000, cache_write_12h=4000
+}`,
+		},
+		{
 			name: "incomplete with reasoning output item",
 			json: `{
 				"id": "resp_4",
