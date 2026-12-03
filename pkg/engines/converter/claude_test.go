@@ -2380,3 +2380,65 @@ func TestChatCompletionsToClaudeMessages_convertNonStreamResponse_NullReasoningC
 
 	testChatCompletionsToClaudeMessages_convertNonStreamResponseBody(t, openaiResp, exceptClaudeResp)
 }
+
+// Anthropic-defined (server) tools such as web_search_20250305 cannot be run by a
+// chat/completions backend, so they are dropped; null entries are skipped; tools
+// with no type or type "custom" are client tools and become functions.
+func TestChatCompletionsToClaudeMessages_convertRequestBody_SkipsServerAndNullTools(t *testing.T) {
+	claudeReqJSON := `{
+		"model": "claude-3-5-haiku",
+		"max_tokens": 1024,
+		"messages": [{"role": "user", "content": "What are the latest news headlines today?"}],
+		"tools": [
+			null,
+			{"type": "web_search_20250305", "name": "web_search", "max_uses": 8},
+			{"type": "custom", "name": "get_weather", "input_schema": {"type": "object"}},
+			{"name": "get_time", "description": "Get the time.", "input_schema": {"type": "object"}}
+		]
+	}`
+
+	expectedOpenaiReqJSON := `{
+		"model": "claude-3-5-haiku",
+		"max_tokens": 1024,
+		"messages": [{"role": "user", "content": [{"type": "text", "text": "What are the latest news headlines today?"}]}],
+		"tools": [
+			{"type": "function", "function": {"name": "get_weather", "description": "", "parameters": {"type": "object"}}},
+			{"type": "function", "function": {"name": "get_time", "description": "Get the time.", "parameters": {"type": "object"}}}
+		]
+	}`
+
+	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
+}
+
+// Some clients put role "system" messages inside `messages` instead of the
+// top-level `system`; they stay in place as chat system messages instead of
+// being dropped.
+func TestChatCompletionsToClaudeMessages_convertRequestBody_SystemRoleMessage(t *testing.T) {
+	claudeReqJSON := `{
+		"model": "claude-3-5-haiku",
+		"max_tokens": 1024,
+		"system": "You are a helpful assistant.",
+		"messages": [
+			{"role": "system", "content": "Answer in English."},
+			{"role": "user", "content": "Hello"},
+			{"role": "assistant", "content": "Hi!"},
+			{"role": "system", "content": [{"type": "text", "text": "Be brief."}]},
+			{"role": "user", "content": "How are you?"}
+		]
+	}`
+
+	expectedOpenaiReqJSON := `{
+		"model": "claude-3-5-haiku",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "system", "content": "You are a helpful assistant."},
+			{"role": "system", "content": "Answer in English."},
+			{"role": "user", "content": [{"type": "text", "text": "Hello"}]},
+			{"role": "assistant", "content": [{"type": "text", "text": "Hi!"}]},
+			{"role": "system", "content": "Be brief."},
+			{"role": "user", "content": [{"type": "text", "text": "How are you?"}]}
+		]
+	}`
+
+	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
+}
