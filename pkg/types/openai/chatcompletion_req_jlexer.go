@@ -3,7 +3,7 @@
 // This file contains jlexer streaming parsers for the structs defined in:
 //   pkg/types/openai/chatcompletion_req.go
 //
-// Source file SHA-256: 8a8cca217de42c758ef067ea9e77aaf1b1afbf3ea336e1358498b055330081cf
+// Source file SHA-256: 8eef8e34656d12339f22b252691d1c9d8db999c50bcf7640799418e515aa3b56
 //
 // Generation guide: pkg/types/JLEXER_PARSER_GUIDE.md
 // Polymorphic field patterns: pkg/types/UNION_TYPES.md
@@ -783,6 +783,7 @@ func (tc *MessageToolCall) ParseJLexer(in *jlexer.Lexer) {
 		in.Skip()
 		return
 	}
+	tc.indexOmitted = true
 	in.Delim('{')
 	for !in.IsDelim('}') {
 		key := in.UnsafeFieldName(false)
@@ -796,7 +797,13 @@ func (tc *MessageToolCall) ParseJLexer(in *jlexer.Lexer) {
 				tc.ID = in.String()
 			}
 		case "index":
-			tc.Index = in.Int()
+			if in.IsNull() {
+				in.Skip()
+				tc.indexOmitted = true
+			} else {
+				tc.Index = in.Int()
+				tc.indexOmitted = false
+			}
 		case "type":
 			if in.IsNull() {
 				in.Skip()

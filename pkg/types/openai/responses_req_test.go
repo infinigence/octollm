@@ -315,6 +315,16 @@ func TestResponsesInputItem_Marshal_UnmarshalJSON(t *testing.T) {
 			},
 		},
 		{
+			Name: "RawReasoning",
+			JSON: `{"type":"reasoning","id":"rs_raw","summary":[],"content":[{"type":"reasoning_text","text":"raw"}]}`,
+			Object: &ResponsesInputReasoning{
+				Type:    "reasoning",
+				ID:      "rs_raw",
+				Summary: []*ResponsesReasoningSummaryPart{},
+				Content: []*ResponsesReasoningContentPart{{Type: "reasoning_text", Text: "raw"}},
+			},
+		},
+		{
 			Name:   "UnknownTypePreservedRaw",
 			JSON:   `{"type":"web_search_call","id":"ws_1","status":"completed"}`,
 			Object: &ResponsesInputRawItem{Raw: json.RawMessage(`{"type":"web_search_call","id":"ws_1","status":"completed"}`)},
@@ -711,6 +721,47 @@ func TestResponsesResponse_Marshal_UnmarshalJSON(t *testing.T) {
 	}
 }
 
+func TestResponsesOutputItem_Marshal_UnmarshalJSON(t *testing.T) {
+	testCases := []struct {
+		Name   string
+		JSON   string
+		Object ResponsesOutputItem
+	}{
+		{
+			Name:   "MessageStart",
+			JSON:   `{"type":"message","role":"assistant","content":[]}`,
+			Object: ResponsesOutputItem{Type: "message", Role: "assistant", Content: []*ResponsesOutputContentItem{}},
+		},
+		{
+			Name:   "RawReasoningStart",
+			JSON:   `{"type":"reasoning","summary":[],"content":[]}`,
+			Object: ResponsesOutputItem{Type: "reasoning", Summary: []*ResponsesReasoningSummaryPart{}, Content: []*ResponsesOutputContentItem{}},
+		},
+		{
+			Name:   "FunctionCallStart",
+			JSON:   `{"type":"function_call","call_id":"call_1","name":"lookup","arguments":""}`,
+			Object: ResponsesOutputItem{Type: "function_call", CallID: "call_1", Name: "lookup"},
+		},
+		{
+			Name:   "OtherTypeKeepsOptionalFieldsAbsent",
+			JSON:   `{"type":"web_search_call","id":"ws_1"}`,
+			Object: ResponsesOutputItem{Type: "web_search_call", ID: "ws_1"},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run("Unmarshal_"+tc.Name, func(t *testing.T) {
+			var item ResponsesOutputItem
+			require.NoError(t, json.Unmarshal([]byte(tc.JSON), &item))
+			assert.Equal(t, tc.Object, item)
+		})
+		t.Run("Marshal_"+tc.Name, func(t *testing.T) {
+			data, err := json.Marshal(tc.Object)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.JSON, string(data))
+		})
+	}
+}
+
 func TestResponseStreamChunk_Marshal_UnmarshalJSON(t *testing.T) {
 	testCases := []struct {
 		Name   string
@@ -729,6 +780,18 @@ func TestResponseStreamChunk_Marshal_UnmarshalJSON(t *testing.T) {
 						TotalTokens:  3,
 					},
 				},
+			},
+		},
+		{
+			Name: "ReasoningSummaryPart",
+			JSON: `{"type":"response.reasoning_summary_part.added","sequence_number":0,"item_id":"rs_1","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}`,
+			Object: ResponseStreamChunk{
+				Type:           "response.reasoning_summary_part.added",
+				SequenceNumber: intPtr(0),
+				ItemID:         "rs_1",
+				OutputIdx:      intPtr(0),
+				SummaryIdx:     intPtr(0),
+				Part:           &ResponsesOutputContentItem{Type: "summary_text"},
 			},
 		},
 		{

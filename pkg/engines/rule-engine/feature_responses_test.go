@@ -21,10 +21,6 @@ func parseResponsesRequest(t *testing.T, body string) *openai.ResponsesRequest {
 	return &req
 }
 
-// TestReplayResponsesMessages covers the structure decisions the replay has to reproduce.
-// The expectations are written by hand from the rules in convertRequestBody
-// (pkg/engines/converter/responses.go); nothing cross-checks them against the real converter,
-// so they need rereading whenever it changes.
 func TestReplayResponsesMessages(t *testing.T) {
 	testCases := []struct {
 		name     string
@@ -109,6 +105,15 @@ func TestReplayResponsesMessages(t *testing.T) {
 				{contentText: "middle"},
 				{firstToolCallArgs: `{"y":2}`},
 			},
+		},
+		{
+			name: "CommentaryAndToolsShareAHashSlot",
+			body: `{"input":[
+				{"role":"assistant","phase":"commentary","content":"working"},
+				{"type":"function_call","call_id":"c1","arguments":"{\"x\":1}"},
+				{"type":"function_call_output","call_id":"c1","output":"done"}
+			]}`,
+			expected: []replayedMessage{{contentText: "working", firstToolCallArgs: `{"x":1}`}, {contentText: "done"}},
 		},
 		{
 			name: "AFunctionCallOutputBreaksTheRun",

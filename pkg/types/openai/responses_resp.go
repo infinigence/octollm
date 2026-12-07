@@ -20,6 +20,17 @@ type ResponsesResponse struct {
 	IncompleteDetails *ResponsesIncompleteDetails `json:"incomplete_details,omitempty"`
 }
 
+func (r ResponsesResponse) MarshalJSON() ([]byte, error) {
+	type Alias ResponsesResponse
+	if r.Output == nil {
+		return json.Marshal(Alias(r))
+	}
+	return json.Marshal(struct {
+		Alias
+		Output []*ResponsesOutputItem `json:"output"`
+	}{Alias(r), r.Output})
+}
+
 // ResponsesError is the error envelope of a failed Responses response.
 type ResponsesError struct {
 	Type    string `json:"type,omitempty"`
@@ -39,6 +50,7 @@ type ResponsesOutputItem struct {
 	Type    string                        `json:"type,omitempty"`
 	Role    string                        `json:"role,omitempty"`
 	Status  string                        `json:"status,omitempty"`
+	Phase   string                        `json:"phase,omitempty"`
 	Content []*ResponsesOutputContentItem `json:"content,omitempty"`
 
 	// function_call item fields.
@@ -49,6 +61,42 @@ type ResponsesOutputItem struct {
 	// reasoning item fields.
 	Summary          []*ResponsesReasoningSummaryPart `json:"summary,omitempty"`
 	EncryptedContent string                           `json:"encrypted_content,omitempty"`
+}
+
+// MarshalJSON retains required empty fields for each item type. Codex decodes
+// output_item.added using the same item schema as output_item.done.
+func (i ResponsesOutputItem) MarshalJSON() ([]byte, error) {
+	type Alias ResponsesOutputItem
+	switch i.Type {
+	case "message":
+		if i.Content == nil {
+			i.Content = []*ResponsesOutputContentItem{}
+		}
+		return json.Marshal(struct {
+			Alias
+			Content []*ResponsesOutputContentItem `json:"content"`
+		}{Alias(i), i.Content})
+	case "reasoning":
+		if i.Summary == nil {
+			i.Summary = []*ResponsesReasoningSummaryPart{}
+		}
+		var content *[]*ResponsesOutputContentItem
+		if i.Content != nil {
+			content = &i.Content
+		}
+		return json.Marshal(struct {
+			Alias
+			Summary []*ResponsesReasoningSummaryPart `json:"summary"`
+			Content *[]*ResponsesOutputContentItem   `json:"content,omitempty"`
+		}{Alias(i), i.Summary, content})
+	case "function_call":
+		return json.Marshal(struct {
+			Alias
+			Arguments string `json:"arguments"`
+		}{Alias(i), i.Arguments})
+	default:
+		return json.Marshal(Alias(i))
+	}
 }
 
 func (i *ResponsesOutputItem) ExtractText() string {
@@ -68,9 +116,23 @@ func (i *ResponsesOutputItem) ExtractText() string {
 
 // ResponsesOutputContentItem is one message content part inside Responses output.
 type ResponsesOutputContentItem struct {
-	Type    string `json:"type,omitempty"`
-	Text    string `json:"text,omitempty"`
-	Refusal string `json:"refusal,omitempty"`
+	Type        string          `json:"type,omitempty"`
+	Text        string          `json:"text,omitempty"`
+	Refusal     string          `json:"refusal,omitempty"`
+	Annotations json.RawMessage `json:"annotations,omitempty"`
+}
+
+func (i ResponsesOutputContentItem) MarshalJSON() ([]byte, error) {
+	type Alias ResponsesOutputContentItem
+	switch i.Type {
+	case "output_text", "reasoning_text", "summary_text", "text":
+		return json.Marshal(struct {
+			Alias
+			Text string `json:"text"`
+		}{Alias(i), i.Text})
+	default:
+		return json.Marshal(Alias(i))
+	}
 }
 
 func (i *ResponsesOutputContentItem) ExtractText() string {
@@ -135,14 +197,15 @@ type ResponsesOutputTokenDetails struct {
 //
 // Reference: https://platform.openai.com/docs/api-reference/responses-streaming
 type ResponseStreamChunk struct {
-	Type string `json:"type"`
+	Type           string `json:"type"`
+	SequenceNumber *int   `json:"sequence_number,omitempty"`
 
 	// response.output_text.delta
 	Delta string `json:"delta,omitempty"`
 	// response.output_text.done
 	Text string `json:"text,omitempty"`
 
-	// response.content_part.added / response.content_part.done
+	// Content and reasoning summary part events.
 	Part *ResponsesOutputContentItem `json:"part,omitempty"`
 	// response.output_item.added / response.output_item.done
 	Item *ResponsesOutputItem `json:"item,omitempty"`
@@ -150,12 +213,14 @@ type ResponseStreamChunk struct {
 	// Lifecycle snapshots (response.created, response.in_progress, response.completed, …).
 	Response *ResponsesResponse `json:"response,omitempty"`
 
-	// function_call argument streaming events.
+	// Item and part identifiers for delta and done events.
 	ItemID     string `json:"item_id,omitempty"`
 	OutputIdx  *int   `json:"output_index,omitempty"`
 	ContentIdx *int   `json:"content_index,omitempty"`
-	CallID     string `json:"call_id,omitempty"`
-	Name       string `json:"name,omitempty"`
+	SummaryIdx *int   `json:"summary_index,omitempty"`
+	// Function call argument streaming events.
+	CallID string `json:"call_id,omitempty"`
+	Name   string `json:"name,omitempty"`
 	// response.function_call_arguments.done
 	Arguments string `json:"arguments,omitempty"`
 

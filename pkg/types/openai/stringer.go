@@ -363,6 +363,9 @@ func responsesOutputItemString(i *ResponsesOutputItem) string {
 	if i.Role != "" {
 		fmt.Fprintf(w, ", role=%s", i.Role)
 	}
+	if i.Phase != "" {
+		fmt.Fprintf(w, ", phase=%s", i.Phase)
+	}
 	if i.Type == "function_call" {
 		if i.CallID != "" {
 			fmt.Fprintf(w, ", call_id=%s", i.CallID)
@@ -382,12 +385,15 @@ func responsesOutputItemString(i *ResponsesOutputItem) string {
 				continue
 			}
 			switch p.Type {
-			case "output_text":
-				fmt.Fprintf(w, "output_text(len=%d), ", len(p.Text))
+			case "output_text", "reasoning_text", "text":
+				fmt.Fprintf(w, "%s(len=%d), ", p.Type, len(p.Text))
 			case "refusal":
 				fmt.Fprintf(w, "refusal(len=%d), ", len(p.Refusal))
 			default:
 				fmt.Fprintf(w, "%s, ", p.Type)
+			}
+			if len(p.Annotations) > 0 {
+				fmt.Fprintf(w, "annotations_len=%d, ", len(p.Annotations))
 			}
 		}
 		w.WriteString("]")
@@ -523,6 +529,9 @@ func responsesInputItemString(item ResponsesInputItem) string {
 	switch v := item.(type) {
 	case *ResponsesInputMessage:
 		fmt.Fprintf(w, "{type=message, role=%s", v.Role)
+		if v.Phase != "" {
+			fmt.Fprintf(w, ", phase=%s", v.Phase)
+		}
 		switch c := v.Content.(type) {
 		case ResponsesInputMessageContentString:
 			fmt.Fprintf(w, ", content=string(len=%d)", len(c))
@@ -544,6 +553,15 @@ func responsesInputItemString(item ResponsesInputItem) string {
 	case *ResponsesInputReasoning:
 		fmt.Fprintf(w, "{type=reasoning, id=%s", v.ID)
 		writeReasoningFields(w, v.Summary, v.EncryptedContent)
+		if len(v.Content) > 0 {
+			w.WriteString(", content=[")
+			for _, part := range v.Content {
+				if part != nil {
+					fmt.Fprintf(w, "%s(len=%d), ", part.Type, len(part.Text))
+				}
+			}
+			w.WriteString("]")
+		}
 		w.WriteString("}")
 	case *ResponsesInputRawItem:
 		fmt.Fprintf(w, "{type=raw, len=%d}", len(v.Raw))

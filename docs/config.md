@@ -26,6 +26,17 @@ backends:
 *   `base_url`: The base URL of the upstream provider.
 *   `url_path_chat`: The specific path for chat completions.
 
+### Responses conversion
+
+Set `convert_to_responses: from_chat` on a backend to serve `/v1/responses` through its Chat Completions endpoint. The following settings can be inherited from a global backend and overridden per model.
+
+| Setting | Values |
+| --- | --- |
+| `responses_reasoning_output` | `summary` (default) streams `summary_text`. `raw` streams `reasoning_text`. |
+| `responses_reasoning_replay` | `preserve` (default) sends prior plaintext reasoning as assistant `reasoning_content`. `off` omits that field for strict backends. `required_for_tools` also supplies `"tool call"` when an assistant tool-call message lacks reasoning. |
+
+For backends that support streaming usage, set `stream_options.include_usage` on converted streaming requests with `post_request_rewrites`.
+
 ## 2. Models
 
 This section defines the models that OctoLLM exposes to its clients.

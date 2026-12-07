@@ -47,8 +47,11 @@ type responsesItemAcc struct {
 	id     string
 	typ    string
 	role   string
+	phase  string
 	callID string
 	name   string
+
+	encryptedContent string
 
 	text       strings.Builder
 	sawText    bool
@@ -56,8 +59,51 @@ type responsesItemAcc struct {
 	sawRefusal bool
 	args       strings.Builder
 	sawArgs    bool
-	summary    strings.Builder
-	sawSummary bool
+	reasoning  responsesReasoningParts
+	summary    responsesReasoningParts
+}
+
+type responsesReasoningPart struct {
+	typ  string
+	text strings.Builder
+}
+
+type responsesReasoningParts map[int]*responsesReasoningPart
+
+func (parts *responsesReasoningParts) at(index *int, typ string) *responsesReasoningPart {
+	i := 0
+	if index != nil {
+		i = *index
+	}
+	if *parts == nil {
+		*parts = make(responsesReasoningParts)
+	}
+	part := (*parts)[i]
+	if part == nil {
+		part = &responsesReasoningPart{typ: typ}
+		(*parts)[i] = part
+	}
+	return part
+}
+
+func (parts responsesReasoningParts) ordered() []*responsesReasoningPart {
+	indices := make([]int, 0, len(parts))
+	for index := range parts {
+		indices = append(indices, index)
+	}
+	sort.Ints(indices)
+	result := make([]*responsesReasoningPart, 0, len(parts))
+	for _, index := range indices {
+		result = append(result, parts[index])
+	}
+	return result
+}
+
+func (part *responsesReasoningPart) finish(text string) {
+	if text != "" {
+		part.text.Reset()
+		part.text.WriteString(text)
+	}
 }
 
 // NewResponsesMerger returns a Merger for OpenAI Responses API streams.
@@ -95,8 +141,10 @@ func (m *responsesMerger) Merge(chunk *octollm.StreamChunk) error {
 		acc.id = firstNonEmpty(event.Item.ID, acc.id)
 		acc.typ = firstNonEmpty(event.Item.Type, acc.typ)
 		acc.role = firstNonEmpty(event.Item.Role, acc.role)
+		acc.phase = firstNonEmpty(event.Item.Phase, acc.phase)
 		acc.callID = firstNonEmpty(event.Item.CallID, acc.callID)
 		acc.name = firstNonEmpty(event.Item.Name, acc.name)
+		acc.encryptedContent = firstNonEmpty(event.Item.EncryptedContent, acc.encryptedContent)
 		if event.Item.ID != "" {
 			m.indexByItemID[event.Item.ID] = acc.index
 		}
@@ -110,12 +158,19 @@ func (m *responsesMerger) Merge(chunk *octollm.StreamChunk) error {
 		// than rebuilding it from the deltas.
 		acc.final = event.Item
 
-	case "response.content_part.added":
-		// The part is empty at this point; it only announces which kind of
-		// content the following deltas carry.
+	case "response.content_part.added", "response.content_part.done":
+		// Part events declare the part type and can also provide its final text.
 		acc := m.accFor(event)
-		if event.Part != nil && event.Part.Type == "refusal" {
+		if event.Part == nil {
+			return nil
+		}
+		switch event.Part.Type {
+		case "refusal":
 			acc.sawRefusal = true
+		case "reasoning_text", "text":
+			part := acc.reasoning.at(event.ContentIdx, event.Part.Type)
+			part.typ = event.Part.Type
+			part.finish(event.Part.Text)
 		}
 
 	case "response.output_text.delta":
@@ -155,17 +210,28 @@ func (m *responsesMerger) Merge(chunk *octollm.StreamChunk) error {
 		}
 		acc.sawArgs = true
 
-	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+	case "response.reasoning_text.delta":
 		acc := m.accFor(event)
-		acc.summary.WriteString(event.Delta)
-		acc.sawSummary = true
+		acc.reasoning.at(event.ContentIdx, "reasoning_text").text.WriteString(event.Delta)
 
-	case "response.reasoning_summary_text.done", "response.reasoning_text.done":
+	case "response.reasoning_text.done":
 		acc := m.accFor(event)
-		if acc.summary.Len() == 0 && event.Text != "" {
-			acc.summary.WriteString(event.Text)
+		acc.reasoning.at(event.ContentIdx, "reasoning_text").finish(event.Text)
+
+	case "response.reasoning_summary_text.delta":
+		acc := m.accFor(event)
+		acc.summary.at(event.SummaryIdx, "summary_text").text.WriteString(event.Delta)
+
+	case "response.reasoning_summary_text.done":
+		acc := m.accFor(event)
+		acc.summary.at(event.SummaryIdx, "summary_text").finish(event.Text)
+
+	case "response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
+		acc := m.accFor(event)
+		part := acc.summary.at(event.SummaryIdx, "summary_text")
+		if event.Part != nil {
+			part.finish(event.Part.Text)
 		}
-		acc.sawSummary = true
 	}
 	return nil
 }
@@ -198,7 +264,7 @@ func (m *responsesMerger) mergeSnapshot(src *openai.ResponsesResponse) {
 	if src.IncompleteDetails != nil {
 		m.response.IncompleteDetails = src.IncompleteDetails
 	}
-	if len(src.Output) > 0 {
+	if src.Output != nil {
 		m.snapshotOutput = src.Output
 	}
 	m.response.Usage = mergeResponsesUsage(m.response.Usage, src.Usage)
@@ -339,22 +405,24 @@ func (a *responsesItemAcc) build() *openai.ResponsesOutputItem {
 	}
 
 	item := &openai.ResponsesOutputItem{
-		ID:     a.id,
-		Type:   a.typ,
-		Role:   a.role,
-		CallID: a.callID,
-		Name:   a.name,
+		ID:               a.id,
+		Type:             a.typ,
+		Role:             a.role,
+		Phase:            a.phase,
+		CallID:           a.callID,
+		Name:             a.name,
+		EncryptedContent: a.encryptedContent,
 	}
 	switch {
 	case a.sawArgs || a.typ == "function_call":
 		item.Arguments = a.args.String()
-	case a.sawSummary || a.typ == "reasoning":
-		// A reasoning item whose summary never streamed stays summary-less
-		// rather than growing an empty summary part.
-		if a.sawSummary {
-			item.Summary = []*openai.ResponsesReasoningSummaryPart{
-				{Type: "summary_text", Text: a.summary.String()},
-			}
+	case a.typ == "reasoning" || len(a.reasoning) > 0 || len(a.summary) > 0:
+		item.Type = "reasoning"
+		for _, part := range a.reasoning.ordered() {
+			item.Content = append(item.Content, &openai.ResponsesOutputContentItem{Type: part.typ, Text: part.text.String()})
+		}
+		for _, part := range a.summary.ordered() {
+			item.Summary = append(item.Summary, &openai.ResponsesReasoningSummaryPart{Type: part.typ, Text: part.text.String()})
 		}
 	default:
 		if a.sawText {

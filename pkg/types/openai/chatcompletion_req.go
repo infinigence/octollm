@@ -79,6 +79,29 @@ type MessageToolCall struct {
 	Index    int               `json:"index" binding:"required"`
 	Type     string            `json:"type" binding:"required"`
 	Function *ToolCallFunction `json:"function" binding:"required"`
+
+	indexOmitted bool
+}
+
+// HasIndex distinguishes an omitted upstream index from the explicit first index.
+func (tc *MessageToolCall) HasIndex() bool {
+	return !tc.indexOmitted
+}
+
+func (tc *MessageToolCall) UnmarshalJSON(data []byte) error {
+	type Alias MessageToolCall
+	aux := struct {
+		Index *int `json:"index"`
+		*Alias
+	}{Alias: (*Alias)(tc)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	tc.indexOmitted = aux.Index == nil
+	if aux.Index != nil {
+		tc.Index = *aux.Index
+	}
+	return nil
 }
 
 type ToolCallFunction struct {

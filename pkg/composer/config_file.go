@@ -66,6 +66,9 @@ type Backend struct {
 	ConvertToResponses string `json:"convert_to_responses" yaml:"convert_to_responses"` // "from_chat"
 	ConvertToVertex    string `json:"convert_to_vertex" yaml:"convert_to_vertex"`       // "from_chat" or "from_messages"
 
+	ResponsesReasoningOutput string `json:"responses_reasoning_output,omitempty" yaml:"responses_reasoning_output,omitempty"`
+	ResponsesReasoningReplay string `json:"responses_reasoning_replay,omitempty" yaml:"responses_reasoning_replay,omitempty"`
+
 	RequestRewrites     *engines.RewritePolicy `json:"request_rewrites" yaml:"request_rewrites"`
 	ResponseRewrites    *engines.RewritePolicy `json:"response_rewrites" yaml:"response_rewrites"`
 	StreamChunkRewrites *engines.RewritePolicy `json:"stream_chunk_rewrites" yaml:"stream_chunk_rewrites"`

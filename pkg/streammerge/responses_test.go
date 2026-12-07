@@ -28,9 +28,7 @@ func runResponsesMerge(t *testing.T, events []string, expectedJSON string) {
 	require.JSONEq(t, expectedJSON, string(got))
 }
 
-// Event fixtures mirror the expectedResponsesChunks streams from
-// pkg/engines/converter/responses_test.go: the Responses SSE sequences the
-// merger must fold back into a single response.
+// The merger also accepts older streams that omit part and sequence indexes.
 
 func TestResponsesMerger_SimpleText(t *testing.T) {
 	runResponsesMerge(t, []string{
@@ -84,6 +82,25 @@ func TestResponsesMerger_TextWithoutOutputItemDone(t *testing.T) {
 		`{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"lo"}`,
 		`{"type":"response.completed","response":{"id":"c4","object":"response","status":"completed","model":"gpt-4o","usage":{"input_tokens":4,"output_tokens":1,"total_tokens":5}}}`,
 	}, `{"id":"c4","object":"response","status":"completed","model":"gpt-4o","output":[{"id":"msg_0","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}],"usage":{"input_tokens":4,"output_tokens":1,"total_tokens":5}}`)
+}
+
+func TestResponsesMerger_ReasoningPartsWithoutOutputItemDone(t *testing.T) {
+	runResponsesMerge(t, []string{
+		`{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_0","type":"reasoning","summary":[],"content":[]}}`,
+		`{"type":"response.reasoning_text.delta","item_id":"rs_0","content_index":1,"delta":"second raw"}`,
+		`{"type":"response.reasoning_summary_text.delta","item_id":"rs_0","summary_index":1,"delta":"second " }`,
+		`{"type":"response.content_part.added","item_id":"rs_0","content_index":0,"part":{"type":"text","text":""}}`,
+		`{"type":"response.reasoning_text.delta","item_id":"rs_0","content_index":0,"delta":"prefix"}`,
+		`{"type":"response.content_part.done","item_id":"rs_0","content_index":0,"part":{"type":"text","text":"first raw"}}`,
+		`{"type":"response.reasoning_summary_part.done","item_id":"rs_0","summary_index":0,"part":{"type":"summary_text","text":"first summary"}}`,
+		`{"type":"response.reasoning_summary_text.delta","item_id":"rs_0","summary_index":1,"delta":"summary"}`,
+		`{"type":"response.reasoning_text.delta","output_index":1,"item_id":"rs_1","content_index":0,"delta":"raw only"}`,
+		`{"type":"response.completed","response":{"id":"r","status":"completed"}}`,
+	}, `{"id":"r","object":"response","status":"completed","output":[
+		{"id":"rs_0","type":"reasoning","content":[{"type":"text","text":"first raw"},{"type":"reasoning_text","text":"second raw"}],
+		 "summary":[{"type":"summary_text","text":"first summary"},{"type":"summary_text","text":"second summary"}]},
+		{"id":"rs_1","type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"raw only"}]}
+	]}`)
 }
 
 func TestResponsesMerger_ToolCallWithoutOutputItemDone(t *testing.T) {

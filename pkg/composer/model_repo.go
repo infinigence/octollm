@@ -139,6 +139,12 @@ func (m *ModelRepoFileBased) UpdateFromConfig(conf *ConfigFile) error {
 			if backend.ConvertToResponses != "" {
 				finalBackend.ConvertToResponses = backend.ConvertToResponses
 			}
+			if backend.ResponsesReasoningOutput != "" {
+				finalBackend.ResponsesReasoningOutput = backend.ResponsesReasoningOutput
+			}
+			if backend.ResponsesReasoningReplay != "" {
+				finalBackend.ResponsesReasoningReplay = backend.ResponsesReasoningReplay
+			}
 			if backend.ConvertToVertex != "" {
 				finalBackend.ConvertToVertex = backend.ConvertToVertex
 			}
@@ -346,21 +352,21 @@ func (m *ModelRepoFileBased) BuildEngineByBackend(b *Backend) (octollm.Engine, e
 		}
 	}
 
-	if b.ConvertToResponses != "" {
+	if b.ConvertToResponses == "from_chat" {
 		oriEngine := llmEngine
-		var convEngine octollm.Engine
-		if b.ConvertToResponses == "from_chat" {
-			convEngine = converter.NewChatCompletionToResponses(oriEngine)
+		convEngine, err := converter.NewChatCompletionToResponsesWithOptions(oriEngine, converter.ChatCompletionToResponsesOptions{
+			ReasoningOutput: converter.ResponsesReasoningOutput(b.ResponsesReasoningOutput),
+			ReasoningReplay: converter.ResponsesReasoningReplay(b.ResponsesReasoningReplay),
+		})
+		if err != nil {
+			return nil, err
 		}
-		if convEngine != nil {
-			conv := func(req *octollm.Request) (*octollm.Response, error) {
-				if req.Format != octollm.APIFormatResponses {
-					return oriEngine.Process(req)
-				}
-				return convEngine.Process(req)
+		llmEngine = octollm.EngineFunc(func(req *octollm.Request) (*octollm.Response, error) {
+			if req.Format != octollm.APIFormatResponses {
+				return oriEngine.Process(req)
 			}
-			llmEngine = octollm.EngineFunc(conv)
-		}
+			return convEngine.Process(req)
+		})
 	}
 
 	if b.RequestRewrites != nil || b.ResponseRewrites != nil || b.StreamChunkRewrites != nil {

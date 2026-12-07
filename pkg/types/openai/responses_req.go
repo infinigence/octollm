@@ -3,6 +3,7 @@ package openai
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // ResponsesRequest is the request body of POST /v1/responses (Responses API).
@@ -246,6 +247,7 @@ func (i ResponsesInputRawItem) MarshalJSON() ([]byte, error) {
 // ResponsesInputMessage is a message input item (role + content).
 type ResponsesInputMessage struct {
 	Role    string                       `json:"role,omitempty"`
+	Phase   string                       `json:"phase,omitempty"`
 	Content ResponsesInputMessageContent `json:"content,omitempty"`
 }
 
@@ -363,28 +365,50 @@ func (f *responsesFunctionCallOutputField) UnmarshalJSON(data []byte) error {
 type ResponsesInputReasoning struct {
 	Type             string                           `json:"type"` // "reasoning"
 	ID               string                           `json:"id,omitempty"`
-	Summary          []*ResponsesReasoningSummaryPart `json:"summary,omitempty"`
+	Content          []*ResponsesReasoningContentPart `json:"content,omitempty"`
+	Summary          []*ResponsesReasoningSummaryPart `json:"summary"`
 	EncryptedContent string                           `json:"encrypted_content,omitempty"`
+}
+
+func (i ResponsesInputReasoning) MarshalJSON() ([]byte, error) {
+	if i.Summary == nil {
+		i.Summary = []*ResponsesReasoningSummaryPart{}
+	}
+	type Alias ResponsesInputReasoning
+	return json.Marshal(Alias(i))
 }
 
 func (i *ResponsesInputReasoning) ExtractText() string {
 	if i == nil {
 		return ""
 	}
-	text := ""
-	for _, part := range i.Summary {
-		if part == nil {
-			continue
+	var text strings.Builder
+	for _, part := range i.Content {
+		if part != nil && (part.Type == "reasoning_text" || part.Type == "text") {
+			text.WriteString(part.Text)
 		}
-		text += part.Text
 	}
-	return text
+	if text.Len() > 0 {
+		return text.String()
+	}
+	for _, part := range i.Summary {
+		if part != nil && part.Type == "summary_text" {
+			text.WriteString(part.Text)
+		}
+	}
+	return text.String()
+}
+
+// ResponsesReasoningContentPart carries plaintext reasoning in an input item.
+type ResponsesReasoningContentPart struct {
+	Type string `json:"type"` // "reasoning_text" or "text"
+	Text string `json:"text"`
 }
 
 // ResponsesReasoningSummaryPart is one part of a reasoning summary.
 type ResponsesReasoningSummaryPart struct {
 	Type string `json:"type"` // "summary_text"
-	Text string `json:"text,omitempty"`
+	Text string `json:"text"`
 }
 
 // ResponsesInputMessageContent supports Responses input item `content`
