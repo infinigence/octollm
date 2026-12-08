@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"testing"
 	"time"
 
@@ -30,6 +31,17 @@ func TestIsBackendFailureError(t *testing.T) {
 	assert.False(t, isBackendFailureError(&errutils.UpstreamRespError{StatusCode: 413}))
 	assert.False(t, isBackendFailureError(fmt.Errorf("outer: %w", &errutils.UpstreamRespError{StatusCode: 413})))
 	assert.False(t, isBackendFailureError(errutils.NewHandlerError(&errutils.UpstreamRespError{StatusCode: 413}, 429, "mapped", "", "")))
+	// Request-inherent 4xx (400/413/415): the request is unacceptable, so the
+	// backend is not blamed. Covered bare, wrapped, and wrapped in a HandlerError.
+	for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType} {
+		assert.False(t, isBackendFailureError(&errutils.UpstreamRespError{StatusCode: status}), "status %d", status)
+		assert.False(t, isBackendFailureError(fmt.Errorf("outer: %w", &errutils.UpstreamRespError{StatusCode: status})), "status %d", status)
+		assert.False(t, isBackendFailureError(errutils.NewHandlerError(&errutils.UpstreamRespError{StatusCode: status}, 429, "mapped", "", "")), "status %d", status)
+	}
+	// 401/403 stay counted: they point at the backend's own credential or quota.
+	// Pinned so the deliberate divergence from isRetriableError is not "fixed" by accident.
+	assert.True(t, isBackendFailureError(&errutils.UpstreamRespError{StatusCode: http.StatusUnauthorized}))
+	assert.True(t, isBackendFailureError(&errutils.UpstreamRespError{StatusCode: http.StatusForbidden}))
 	assert.True(t, isBackendFailureError(errutils.NewHandlerError(nil, 429, "rate", "rate_limit_error", "rate_limit_exceeded")))
 	assert.False(t, isBackendFailureError(errutils.NewHandlerError(limiter.ErrRateLimitReached, 429, "rate", "rate_limit_error", "rate_limit_exceeded")))
 	assert.True(t, isBackendFailureError(fmt.Errorf("outer: %w", errutils.NewHandlerError(nil, 429, "rate", "rate_limit_error", "rate_limit_exceeded"))))
