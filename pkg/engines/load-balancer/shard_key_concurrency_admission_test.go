@@ -3,6 +3,7 @@ package loadbalancer
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/infinigence/octollm/pkg/errutils"
 	"github.com/infinigence/octollm/pkg/internal/testhelper"
 	"github.com/infinigence/octollm/pkg/octollm"
 )
@@ -106,6 +108,40 @@ func TestShardKeyConcurrency_Admission_PreservesRealErrorWhenRemainingDenied(t *
 	assert.Equal(t, 1, engineA.callCount)
 	assert.Equal(t, 0, engineB.callCount)
 	assert.Equal(t, 0, engineC.callCount)
+}
+
+func TestShardKeyConcurrency_Admission_IgnoredHTTPStatusDoesNotCallDone(t *testing.T) {
+	// Request-inherent 4xx means the backend did nothing wrong: the attempt must
+	// not be recorded as a failure, and the error is non-retriable so it is
+	// returned after a single attempt.
+	for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			engineA := &stubEngine{
+				resp: &octollm.Response{StatusCode: status},
+				err:  &errutils.UpstreamRespError{StatusCode: status},
+			}
+			engineB := &stubEngine{}
+			hook := &denyNamesAdmission{}
+			rd := newHookTestRedis(t)
+			seedHookConcurrency(t, rd, "B", 10)
+			lb, err := NewShardKeyConcurrency(
+				withGPT4ConcurrencyKeys([]BackendItem{
+					{Name: "A", Weight: 1, Engine: engineA},
+					{Name: "B", Weight: 1, Engine: engineB},
+				}),
+				&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 5},
+				nil, rd, hook,
+			)
+			require.NoError(t, err)
+
+			resp, err := lb.Process(testhelper.CreateTestRequest())
+			require.Error(t, err)
+			require.NotNil(t, resp)
+			assert.Equal(t, 1, engineA.callCount)
+			assert.Equal(t, 0, engineB.callCount)
+			assert.Empty(t, hook.doneNames)
+		})
+	}
 }
 
 func TestShardKeyConcurrency_Admission_DoneCalledOncePerRealAttempt(t *testing.T) {

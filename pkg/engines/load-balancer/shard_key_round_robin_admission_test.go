@@ -2,6 +2,7 @@ package loadbalancer
 
 import (
 	"errors"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -310,26 +311,33 @@ func TestShardKeyWRR_Admission_AllZeroRollbackIsNoop(t *testing.T) {
 }
 
 func TestShardKeyWRR_Admission_IgnoredHTTPStatusDoesNotCallDone(t *testing.T) {
-	engineA := &stubEngine{
-		resp: &octollm.Response{StatusCode: 413},
-		err:  &errutils.UpstreamRespError{StatusCode: 413},
-	}
-	hook := &denyNamesAdmission{}
-	lb, err := NewShardKeyWeightedRoundRobin(
-		withTestConcurrencyKeys([]BackendItem{
-			{Name: "A", Weight: 1, Engine: engineA},
-			{Name: "B", Weight: 1, Engine: &stubEngine{}},
-		}),
-		&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 5}, nil, hook, newTestRedis(t))
-	require.NoError(t, err)
-	lb.backends[0].currentWeight = 100
-	lb.backends[1].currentWeight = 0
+	// Request-inherent 4xx means the backend did nothing wrong: the attempt must
+	// not be recorded as a failure, and the error is non-retriable so it is
+	// returned after a single attempt.
+	for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			engineA := &stubEngine{
+				resp: &octollm.Response{StatusCode: status},
+				err:  &errutils.UpstreamRespError{StatusCode: status},
+			}
+			hook := &denyNamesAdmission{}
+			lb, err := NewShardKeyWeightedRoundRobin(
+				withTestConcurrencyKeys([]BackendItem{
+					{Name: "A", Weight: 1, Engine: engineA},
+					{Name: "B", Weight: 1, Engine: &stubEngine{}},
+				}),
+				&RetryConfig{RetryTimeout: time.Second, RetryMaxCount: 5}, nil, hook, newTestRedis(t))
+			require.NoError(t, err)
+			lb.backends[0].currentWeight = 100
+			lb.backends[1].currentWeight = 0
 
-	resp, err := lb.Process(testhelper.CreateTestRequest())
-	require.Error(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, 1, engineA.callCount)
-	assert.Empty(t, hook.doneNames)
+			resp, err := lb.Process(testhelper.CreateTestRequest())
+			require.Error(t, err)
+			require.NotNil(t, resp)
+			assert.Equal(t, 1, engineA.callCount)
+			assert.Empty(t, hook.doneNames)
+		})
+	}
 }
 
 func TestShardKeyWRR_Admission_ConcurrentSelectRollback(t *testing.T) {

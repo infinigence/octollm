@@ -92,10 +92,13 @@ func isLimiterRejectError(err error) bool {
 }
 
 // isBackendFailureError reports whether err is recorded as a backend failure.
-// Client cancellation, limiter rejects, and upstream HTTP 413 are not. Upstream
-// 429 is, also when mapped to a HandlerError: a backend rejecting requests fast
-// holds few in-flight slots, so concurrency-based selection keeps preferring it
-// unless admission limits it. Failover still uses isRetriableError.
+// Client cancellation, limiter rejects, and request-inherent upstream 4xx
+// (400/413/415) are not: the request itself is unacceptable, so another backend
+// or a penalty on this one cannot help. Upstream 401/403 are, because they point
+// at this backend's own credential, permission or quota. Upstream 429 is, also
+// when mapped to a HandlerError: a backend rejecting requests fast holds few
+// in-flight slots, so concurrency-based selection keeps preferring it unless
+// admission limits it. Failover still uses isRetriableError.
 func isBackendFailureError(err error) bool {
 	if err == nil {
 		return false
@@ -108,7 +111,9 @@ func isBackendFailureError(err error) bool {
 	}
 	var upstreamErr *errutils.UpstreamRespError
 	if errors.As(err, &upstreamErr) {
-		if upstreamErr.StatusCode == http.StatusRequestEntityTooLarge {
+		if upstreamErr.StatusCode == http.StatusRequestEntityTooLarge ||
+			upstreamErr.StatusCode == http.StatusBadRequest ||
+			upstreamErr.StatusCode == http.StatusUnsupportedMediaType {
 			return false
 		}
 	}
