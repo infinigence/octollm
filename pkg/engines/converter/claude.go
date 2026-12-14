@@ -212,6 +212,9 @@ func (e *ChatCompletionToClaudeMessages) convertRequestBody(ctx context.Context,
 		} else if role == anthropic.MessageParamRoleAssistant {
 			var contentParts []*openai.MessageContentItem
 			var toolCalls []*openai.MessageToolCall
+			// Thinking is replayed as reasoning_content so a backend that reasons
+			// over prior turns sees what it concluded instead of just the answer.
+			var thinkingParts []string
 			toolCallIndex := 0
 
 			switch content := msg.Content.(type) {
@@ -228,6 +231,12 @@ func (e *ChatCompletionToClaudeMessages) convertRequestBody(ctx context.Context,
 							Type: anthropic.MessageContentTextType,
 							Text: b.Text,
 						})
+					case *anthropic.ThinkingBlockParam:
+						// redacted_thinking carries encrypted data with no readable
+						// text, so only plain thinking blocks contribute.
+						if b != nil && b.Thinking != "" {
+							thinkingParts = append(thinkingParts, b.Thinking)
+						}
 					case *anthropic.ToolUseBlockParam:
 						var compacted bytes.Buffer
 						if err := json.Compact(&compacted, b.Input); err != nil {
@@ -255,6 +264,16 @@ func (e *ChatCompletionToClaudeMessages) convertRequestBody(ctx context.Context,
 			}
 			if len(toolCalls) > 0 {
 				assistantMsg.ToolCalls = toolCalls
+			}
+			if len(thinkingParts) > 0 {
+				assistantMsg.ReasoningContent = openai.MessageContentString(strings.Join(thinkingParts, "\n"))
+			}
+			// A turn that carried nothing convertible (only redacted_thinking, or
+			// an empty content array) has nothing to say to the backend, and an
+			// assistant message with no content and no tool_calls is rejected by
+			// strict upstreams, so drop it rather than emit a bare role.
+			if assistantMsg.Content == nil && len(assistantMsg.ToolCalls) == 0 && assistantMsg.ReasoningContent == nil {
+				continue
 			}
 			messages = append(messages, assistantMsg)
 		}
