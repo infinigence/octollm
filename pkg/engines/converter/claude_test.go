@@ -2838,3 +2838,148 @@ func TestChatCompletionsToClaudeMessages_convertRequestBody_ToolResultClaudeCode
 
 	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
 }
+
+func TestChatCompletionsToClaudeMessages_convertRequestBody_ThinkingReplayed(t *testing.T) {
+	// Thinking blocks are replayed as reasoning_content, separately from the
+	// text that goes into content.
+	claudeReqJSON := `{
+		"model": "glm-5.3",
+		"max_tokens": 1024,
+		"thinking": {"type": "enabled", "budget_tokens": 1024},
+		"messages": [
+			{"role": "user", "content": "2+2?"},
+			{
+				"role": "assistant",
+				"content": [
+					{"type": "thinking", "thinking": "Let me add 2 and 2.", "signature": "sig"},
+					{"type": "text", "text": "4"}
+				]
+			},
+			{"role": "user", "content": "and 2+3?"}
+		]
+	}`
+
+	expectedOpenaiReqJSON := `{
+		"model": "glm-5.3",
+		"max_tokens": 1024,
+		"thinking": {"type": "enabled"},
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "2+2?"}]},
+			{
+				"role": "assistant",
+				"reasoning_content": "Let me add 2 and 2.",
+				"content": [{"type": "text", "text": "4"}]
+			},
+			{"role": "user", "content": [{"type": "text", "text": "and 2+3?"}]}
+		]
+	}`
+
+	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
+}
+
+func TestChatCompletionsToClaudeMessages_convertRequestBody_ThinkingWithToolUse(t *testing.T) {
+	// A reasoning turn that ends in a tool call keeps both: reasoning_content
+	// alongside tool_calls.
+	claudeReqJSON := `{
+		"model": "glm-5.3",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": "weather in Beijing?"},
+			{
+				"role": "assistant",
+				"content": [
+					{"type": "thinking", "thinking": "I should call the weather tool.", "signature": "sig"},
+					{"type": "tool_use", "id": "toolu_t1", "name": "get_weather", "input": {"city": "Beijing"}}
+				]
+			},
+			{
+				"role": "user",
+				"content": [
+					{"type": "tool_result", "tool_use_id": "toolu_t1", "content": "22C"}
+				]
+			}
+		]
+	}`
+
+	expectedOpenaiReqJSON := `{
+		"model": "glm-5.3",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "weather in Beijing?"}]},
+			{
+				"role": "assistant",
+				"reasoning_content": "I should call the weather tool.",
+				"tool_calls": [
+					{
+						"id": "toolu_t1",
+						"index": 0,
+						"type": "function",
+						"function": {"name": "get_weather", "arguments": "{\"city\":\"Beijing\"}"}
+					}
+				]
+			},
+			{"role": "tool", "tool_call_id": "toolu_t1", "content": "22C"}
+		]
+	}`
+
+	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
+}
+
+func TestChatCompletionsToClaudeMessages_convertRequestBody_MultipleThinkingBlocks(t *testing.T) {
+	claudeReqJSON := `{
+		"model": "glm-5.3",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": "hi"},
+			{
+				"role": "assistant",
+				"content": [
+					{"type": "thinking", "thinking": "first", "signature": "s1"},
+					{"type": "thinking", "thinking": "second", "signature": "s2"},
+					{"type": "text", "text": "hello"}
+				]
+			}
+		]
+	}`
+
+	expectedOpenaiReqJSON := `{
+		"model": "glm-5.3",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "hi"}]},
+			{
+				"role": "assistant",
+				"reasoning_content": "first\nsecond",
+				"content": [{"type": "text", "text": "hello"}]
+			}
+		]
+	}`
+
+	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
+}
+
+func TestChatCompletionsToClaudeMessages_convertRequestBody_RedactedThinkingDropped(t *testing.T) {
+	// redacted_thinking carries only encrypted data with no readable text, so it
+	// cannot become reasoning_content. An assistant turn holding nothing else
+	// must be skipped rather than emitted as a bare {"role": "assistant"}.
+	claudeReqJSON := `{
+		"model": "glm-5.3",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": "hi"},
+			{"role": "assistant", "content": [{"type": "redacted_thinking", "data": "EroBCkYI..."}]},
+			{"role": "user", "content": "still there?"}
+		]
+	}`
+
+	expectedOpenaiReqJSON := `{
+		"model": "glm-5.3",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "hi"}]},
+			{"role": "user", "content": [{"type": "text", "text": "still there?"}]}
+		]
+	}`
+
+	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
+}
