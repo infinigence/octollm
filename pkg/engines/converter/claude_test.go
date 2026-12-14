@@ -2481,3 +2481,360 @@ func TestChatCompletionsToClaudeMessages_convertRequestBody_SystemRoleMessage(t 
 
 	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
 }
+
+func TestChatCompletionsToClaudeMessages_convertRequestBody_ToolResultWithImage(t *testing.T) {
+	// The image stays on the tool message alongside the text: a chat/completions
+	// tool message accepts text parts and image_url parts.
+	claudeReqJSON := `{
+		"model": "claude-sonnet-4-5",
+		"max_tokens": 1024,
+		"tools": [
+			{"name": "screenshot", "input_schema": {"type": "object", "properties": {}}}
+		],
+		"messages": [
+			{"role": "user", "content": "Take a screenshot"},
+			{
+				"role": "assistant",
+				"content": [
+					{"type": "text", "text": "Taking a screenshot."},
+					{"type": "tool_use", "id": "toolu_t1", "name": "screenshot", "input": {}}
+				]
+			},
+			{
+				"role": "user",
+				"content": [
+					{
+						"type": "tool_result",
+						"tool_use_id": "toolu_t1",
+						"content": [
+							{"type": "text", "text": "screenshot"},
+							{
+								"type": "image",
+								"source": {
+									"type": "base64",
+									"media_type": "image/png",
+									"data": "iVBORw0KGgo="
+								}
+							}
+						]
+					}
+				]
+			}
+		]
+	}`
+
+	expectedOpenaiReqJSON := `{
+		"model": "claude-sonnet-4-5",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "Take a screenshot"}]},
+			{
+				"role": "assistant",
+				"content": [{"type": "text", "text": "Taking a screenshot."}],
+				"tool_calls": [
+					{
+						"id": "toolu_t1",
+						"index": 0,
+						"type": "function",
+						"function": {"name": "screenshot", "arguments": "{}"}
+					}
+				]
+			},
+			{
+				"role": "tool",
+				"tool_call_id": "toolu_t1",
+				"content": [
+					{"type": "text", "text": "screenshot"},
+					{
+						"type": "image_url",
+						"image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}
+					}
+				]
+			}
+		],
+		"tools": [
+			{
+				"type": "function",
+				"function": {
+					"name": "screenshot",
+					"description": "",
+					"parameters": {"type": "object", "properties": {}}
+				}
+			}
+		]
+	}`
+
+	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
+}
+
+func TestChatCompletionsToClaudeMessages_convertRequestBody_ToolResultImageOnly(t *testing.T) {
+	// A media-only tool result keeps the image on the tool message, with no text
+	// part and no reference to another message.
+	claudeReqJSON := `{
+		"model": "claude-sonnet-4-5",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": "Show me the diagram"},
+			{
+				"role": "assistant",
+				"content": [
+					{"type": "tool_use", "id": "toolu_t1", "name": "render", "input": {}}
+				]
+			},
+			{
+				"role": "user",
+				"content": [
+					{
+						"type": "tool_result",
+						"tool_use_id": "toolu_t1",
+						"content": [
+							{
+								"type": "image",
+								"source": {"type": "url", "url": "https://example.com/diagram.png"}
+							}
+						]
+					}
+				]
+			}
+		]
+	}`
+
+	expectedOpenaiReqJSON := `{
+		"model": "claude-sonnet-4-5",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "Show me the diagram"}]},
+			{
+				"role": "assistant",
+				"tool_calls": [
+					{
+						"id": "toolu_t1",
+						"index": 0,
+						"type": "function",
+						"function": {"name": "render", "arguments": "{}"}
+					}
+				]
+			},
+			{
+				"role": "tool",
+				"tool_call_id": "toolu_t1",
+				"content": [
+					{"type": "image_url", "image_url": {"url": "https://example.com/diagram.png"}}
+				]
+			}
+		]
+	}`
+
+	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
+}
+
+func TestChatCompletionsToClaudeMessages_convertRequestBody_MultipleToolResultsWithImages(t *testing.T) {
+	// Parallel tool use: each result keeps its own image on its own tool message,
+	// and no user message is inserted between the tool messages.
+	claudeReqJSON := `{
+		"model": "claude-sonnet-4-5",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": "Screenshot both pages"},
+			{
+				"role": "assistant",
+				"content": [
+					{"type": "tool_use", "id": "toolu_a", "name": "screenshot", "input": {"page": 1}},
+					{"type": "tool_use", "id": "toolu_b", "name": "screenshot", "input": {"page": 2}}
+				]
+			},
+			{
+				"role": "user",
+				"content": [
+					{
+						"type": "tool_result",
+						"tool_use_id": "toolu_a",
+						"content": [
+							{"type": "text", "text": "page 1"},
+							{"type": "image", "source": {"type": "url", "url": "https://example.com/p1.png"}}
+						]
+					},
+					{
+						"type": "tool_result",
+						"tool_use_id": "toolu_b",
+						"content": [
+							{"type": "image", "source": {"type": "url", "url": "https://example.com/p2.png"}}
+						]
+					}
+				]
+			}
+		]
+	}`
+
+	expectedOpenaiReqJSON := `{
+		"model": "claude-sonnet-4-5",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "Screenshot both pages"}]},
+			{
+				"role": "assistant",
+				"tool_calls": [
+					{
+						"id": "toolu_a",
+						"index": 0,
+						"type": "function",
+						"function": {"name": "screenshot", "arguments": "{\"page\":1}"}
+					},
+					{
+						"id": "toolu_b",
+						"index": 1,
+						"type": "function",
+						"function": {"name": "screenshot", "arguments": "{\"page\":2}"}
+					}
+				]
+			},
+			{
+				"role": "tool",
+				"tool_call_id": "toolu_a",
+				"content": [
+					{"type": "text", "text": "page 1"},
+					{"type": "image_url", "image_url": {"url": "https://example.com/p1.png"}}
+				]
+			},
+			{
+				"role": "tool",
+				"tool_call_id": "toolu_b",
+				"content": [
+					{"type": "image_url", "image_url": {"url": "https://example.com/p2.png"}}
+				]
+			}
+		]
+	}`
+
+	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
+}
+
+func TestChatCompletionsToClaudeMessages_convertRequestBody_ToolResultUnusableImageSource(t *testing.T) {
+	// A source the converter cannot turn into a URL yields no image part at all:
+	// an empty URL would be rejected by the backend. A result left with text only
+	// keeps the plain-string form.
+	claudeReqJSON := `{
+		"model": "claude-sonnet-4-5",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": "Run it"},
+			{
+				"role": "assistant",
+				"content": [
+					{"type": "tool_use", "id": "toolu_t1", "name": "run", "input": {}}
+				]
+			},
+			{
+				"role": "user",
+				"content": [
+					{
+						"type": "tool_result",
+						"tool_use_id": "toolu_t1",
+						"content": [
+							{"type": "text", "text": "done"},
+							{"type": "image", "source": {"type": "base64", "media_type": "image/png"}}
+						]
+					}
+				]
+			}
+		]
+	}`
+
+	expectedOpenaiReqJSON := `{
+		"model": "claude-sonnet-4-5",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "Run it"}]},
+			{
+				"role": "assistant",
+				"tool_calls": [
+					{
+						"id": "toolu_t1",
+						"index": 0,
+						"type": "function",
+						"function": {"name": "run", "arguments": "{}"}
+					}
+				]
+			},
+			{"role": "tool", "tool_call_id": "toolu_t1", "content": "done"}
+		]
+	}`
+
+	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
+}
+
+func TestChatCompletionsToClaudeMessages_convertRequestBody_ToolResultClaudeCodeImage(t *testing.T) {
+	// The shape Claude Code sends when its Read tool opens an image: a tool_result
+	// whose content is a single base64 image, with no text block at all.
+	claudeReqJSON := `{
+		"model": "claude-sonnet-4-5",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": "what is in this file?"},
+			{
+				"role": "assistant",
+				"content": [
+					{
+						"type": "tool_use",
+						"id": "toolu_01sfhCOLaZESUKyoPCWKZ64A",
+						"name": "Read",
+						"input": {"file_path": "/tmp/diagram.png"}
+					}
+				]
+			},
+			{
+				"role": "user",
+				"content": [
+					{
+						"tool_use_id": "toolu_01sfhCOLaZESUKyoPCWKZ64A",
+						"type": "tool_result",
+						"content": [
+							{
+								"type": "image",
+								"source": {
+									"type": "base64",
+									"data": "iVBORw0KGgo=",
+									"media_type": "image/png"
+								}
+							}
+						]
+					}
+				]
+			}
+		]
+	}`
+
+	expectedOpenaiReqJSON := `{
+		"model": "claude-sonnet-4-5",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "what is in this file?"}]},
+			{
+				"role": "assistant",
+				"tool_calls": [
+					{
+						"id": "toolu_01sfhCOLaZESUKyoPCWKZ64A",
+						"index": 0,
+						"type": "function",
+						"function": {
+							"name": "Read",
+							"arguments": "{\"file_path\":\"/tmp/diagram.png\"}"
+						}
+					}
+				]
+			},
+			{
+				"role": "tool",
+				"tool_call_id": "toolu_01sfhCOLaZESUKyoPCWKZ64A",
+				"content": [
+					{
+						"type": "image_url",
+						"image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}
+					}
+				]
+			}
+		]
+	}`
+
+	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
+}
