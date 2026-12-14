@@ -2983,3 +2983,153 @@ func TestChatCompletionsToClaudeMessages_convertRequestBody_RedactedThinkingDrop
 
 	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
 }
+
+// Tool arguments are a JSON object on both wire formats. A tool_use block whose
+// input is absent, null, or valid JSON that is not an object cannot become
+// chat/completions arguments: forwarding it hands the backend a payload its
+// tool-call parser cannot read, and failing the conversion would drop the whole
+// turn over one bad block.
+func TestChatCompletionsToClaudeMessages_convertRequestBody_ToolUseNonObjectInput(t *testing.T) {
+	expectedOpenaiReqJSON := `{
+		"model": "glm-5.3",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "go"}]},
+			{
+				"role": "assistant",
+				"tool_calls": [
+					{
+						"id": "t1",
+						"index": 0,
+						"type": "function",
+						"function": {"name": "f", "arguments": "{}"}
+					}
+				]
+			}
+		]
+	}`
+
+	for name, block := range map[string]string{
+		"missing": `{"type": "tool_use", "id": "t1", "name": "f"}`,
+		"null":    `{"type": "tool_use", "id": "t1", "name": "f", "input": null}`,
+		"array":   `{"type": "tool_use", "id": "t1", "name": "f", "input": [1, 2]}`,
+		"string":  `{"type": "tool_use", "id": "t1", "name": "f", "input": "x"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			claudeReqJSON := `{
+				"model": "glm-5.3",
+				"max_tokens": 1024,
+				"messages": [
+					{"role": "user", "content": "go"},
+					{"role": "assistant", "content": [` + block + `]}
+				]
+			}`
+			testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
+		})
+	}
+}
+
+// A usable object input still reaches the backend compacted, not reformatted
+// beyond whitespace removal.
+func TestChatCompletionsToClaudeMessages_convertRequestBody_ToolUseObjectInputCompacted(t *testing.T) {
+	claudeReqJSON := `{
+		"model": "glm-5.3",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": "go"},
+			{
+				"role": "assistant",
+				"content": [
+					{"type": "tool_use", "id": "t1", "name": "f", "input": {"a": 1, "b": [2, 3]}}
+				]
+			}
+		]
+	}`
+
+	expectedOpenaiReqJSON := `{
+		"model": "glm-5.3",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": [{"type": "text", "text": "go"}]},
+			{
+				"role": "assistant",
+				"tool_calls": [
+					{
+						"id": "t1",
+						"index": 0,
+						"type": "function",
+						"function": {"name": "f", "arguments": "{\"a\":1,\"b\":[2,3]}"}
+					}
+				]
+			}
+		]
+	}`
+
+	testChatCompletionsToClaudeMessages_convertRequestBody(t, claudeReqJSON, expectedOpenaiReqJSON)
+}
+
+// The reverse direction: arguments that parse as JSON but are not an object
+// ("null" from a backend parser, or an array or scalar) must not become a
+// tool_use input, which Anthropic models as an object.
+func TestChatCompletionsToClaudeMessages_convertNonStreamResponseBody_ToolCallNonObjectArguments(t *testing.T) {
+	expectedClaudeRespJSON := `{
+		"id": "chatcmpl-abc123",
+		"type": "message",
+		"role": "assistant",
+		"model": "gpt-4o-mini",
+		"content": [
+			{
+				"type": "tool_use",
+				"id": "call_abc123",
+				"name": "get_current_time",
+				"input": {}
+			}
+		],
+		"stop_reason": "tool_use",
+		"usage": {
+			"input_tokens": 82,
+			"output_tokens": 17
+		}
+	}`
+
+	for name, args := range map[string]string{
+		"null":   "null",
+		"array":  "[1,2]",
+		"scalar": `"x"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			openaiRespJSON := fmt.Sprintf(`{
+				"id": "chatcmpl-abc123",
+				"object": "chat.completion",
+				"created": 1699896916,
+				"model": "gpt-4o-mini",
+				"choices": [
+					{
+					"index": 0,
+					"message": {
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_abc123",
+								"type": "function",
+								"function": {
+									"name": "get_current_time",
+									"arguments": %q
+								}
+							}
+						]
+					},
+					"finish_reason": "tool_calls"
+					}
+				],
+				"usage": {
+					"prompt_tokens": 82,
+					"completion_tokens": 17,
+					"total_tokens": 99
+				}
+			}`, args)
+			testChatCompletionsToClaudeMessages_convertNonStreamResponseBody(t, openaiRespJSON, expectedClaudeRespJSON)
+		})
+	}
+}
