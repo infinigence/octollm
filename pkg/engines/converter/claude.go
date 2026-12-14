@@ -238,17 +238,13 @@ func (e *ChatCompletionToClaudeMessages) convertRequestBody(ctx context.Context,
 							thinkingParts = append(thinkingParts, b.Thinking)
 						}
 					case *anthropic.ToolUseBlockParam:
-						var compacted bytes.Buffer
-						if err := json.Compact(&compacted, b.Input); err != nil {
-							return nil, fmt.Errorf("failed to compact tool use input: %w", err)
-						}
 						toolCalls = append(toolCalls, &openai.MessageToolCall{
 							ID:    b.ID,
 							Index: toolCallIndex,
 							Type:  "function",
 							Function: &openai.ToolCallFunction{
 								Name:      b.Name,
-								Arguments: compacted.String(),
+								Arguments: string(toolInputObject(b.Input, true)),
 							},
 						})
 						toolCallIndex++
@@ -388,14 +384,11 @@ func (e *ChatCompletionToClaudeMessages) convertNonStreamResponseBody(ctx contex
 				if toolCall.Function == nil {
 					continue
 				}
-				// Arguments is opaque upstream text and can be empty or truncated
-				// (e.g. a tool call cut off by max_tokens). It is emitted verbatim as
-				// the tool_use input, so invalid JSON would fail the whole response
-				// marshal below; fall back to an empty object instead.
-				input := json.RawMessage(toolCall.Function.Arguments)
-				if !json.Valid(input) {
-					input = json.RawMessage("{}")
-				}
+				// Arguments is opaque upstream text and can be empty, truncated
+				// (e.g. a tool call cut off by max_tokens) or not an object
+				// ("null" from some backends). It is emitted as the tool_use
+				// input, so anything unusable becomes an empty object.
+				input := toolInputObject(json.RawMessage(toolCall.Function.Arguments), false)
 				claudeResp.Content = append(claudeResp.Content, &anthropic.ToolUseBlockParam{
 					Type:  "tool_use",
 					ID:    toolCall.ID,
@@ -932,6 +925,31 @@ func toolResultContent(content anthropic.MessageContent) openai.MessageContent {
 		return openai.MessageContentString(parts[0].Text)
 	}
 	return openai.MessageContentArray(parts)
+}
+
+// toolInputObject returns raw as a JSON object, falling back to {} when it is
+// empty, not valid JSON, or valid JSON that is not an object (null, a string,
+// an array). Tool arguments cross this converter in both directions and are
+// objects on both wire formats, so anything else is unusable downstream: a
+// truncated tool call cut off by max_tokens, or a backend parser emitting
+// "null" for a no-argument tool, would otherwise reach the other side intact.
+//
+// compact strips whitespace from an accepted object; chat/completions
+// arguments are rewritten compacted, while Anthropic tool_use input is only
+// substituted, never reformatted.
+func toolInputObject(raw json.RawMessage, compact bool) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		return json.RawMessage("{}")
+	}
+	if !compact {
+		return raw
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, trimmed); err != nil {
+		return json.RawMessage("{}")
+	}
+	return json.RawMessage(buf.Bytes())
 }
 
 // anthropicContentText returns the text of an Anthropic message content.
