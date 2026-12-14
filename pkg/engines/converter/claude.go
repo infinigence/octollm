@@ -164,7 +164,7 @@ func (e *ChatCompletionToClaudeMessages) convertRequestBody(ctx context.Context,
 			if msg.Content != nil {
 				messages = append(messages, &openai.Message{
 					Role:    anthropic.MessageParamRoleSystem,
-					Content: openai.MessageContentString(msg.Content.ExtractText()),
+					Content: openai.MessageContentString(anthropicContentText(msg.Content)),
 				})
 			}
 		} else if role == anthropic.MessageParamRoleUser {
@@ -185,36 +185,16 @@ func (e *ChatCompletionToClaudeMessages) convertRequestBody(ctx context.Context,
 						})
 					case *anthropic.ImageBlockParam:
 						if b.Source != nil {
-							url := ""
-							if b.Source.Type == "base64" && len(b.Source.Data) > 0 {
-								mediaType := "image/jpeg"
-								if b.Source.MediaType != "" {
-									mediaType = b.Source.MediaType
-								}
-								var dataStr string
-								if err := json.Unmarshal(b.Source.Data, &dataStr); err == nil {
-									url = fmt.Sprintf("data:%s;base64,%s", mediaType, dataStr)
-								}
-							} else if b.Source.Type == "url" {
-								url = b.Source.Url
+							if part := openaiImagePart(b.Source); part != nil {
+								contentParts = append(contentParts, part)
 							}
-							contentParts = append(contentParts, &openai.MessageContentItem{
-								Type: "image_url",
-								ImageURL: &openai.MessageContentItemImageURL{
-									URL: url,
-								},
-							})
 						}
 					case *anthropic.ToolResultBlockParam:
 						// Tool result should be converted to tool message
 						if b.ToolUseID != "" {
-							resultText := ""
-							if b.Content != nil {
-								resultText = b.Content.ExtractText()
-							}
 							messages = append(messages, &openai.Message{
 								Role:       anthropic.MessageParamRoleTool,
-								Content:    openai.MessageContentString(resultText),
+								Content:    toolResultContent(b.Content),
 								ToolCallID: b.ToolUseID,
 							})
 						}
@@ -365,7 +345,7 @@ func (e *ChatCompletionToClaudeMessages) convertNonStreamResponseBody(ctx contex
 			// content, so gate on the extracted text: a non-thinking response must
 			// not grow an empty thinking block.
 			if msg.ReasoningContent != nil {
-				if thinking := msg.ReasoningContent.ExtractText(); thinking != "" {
+				if thinking := openaiContentText(msg.ReasoningContent); thinking != "" {
 					claudeResp.Content = append(claudeResp.Content, &anthropic.ThinkingBlockParam{
 						Type:      "thinking",
 						Thinking:  thinking,
@@ -375,7 +355,7 @@ func (e *ChatCompletionToClaudeMessages) convertNonStreamResponseBody(ctx contex
 			}
 			// Content
 			if msg.Content != nil {
-				text := msg.Content.ExtractText()
+				text := openaiContentText(msg.Content)
 				if text != "" {
 					claudeResp.Content = append(claudeResp.Content, &anthropic.TextBlockParam{
 						Type: "text",
@@ -553,10 +533,10 @@ func (e *ChatCompletionToClaudeMessages) convertStreamResponse(req *octollm.Requ
 				choice := openaiChunk.Choices[0]
 				if choice.Delta != nil {
 					if choice.Delta.Content != nil {
-						deltaContent = choice.Delta.Content.ExtractText()
+						deltaContent = openaiContentText(choice.Delta.Content)
 					}
 					if choice.Delta.ReasoningContent != nil {
-						reasoningContent = choice.Delta.ReasoningContent.ExtractText()
+						reasoningContent = openaiContentText(choice.Delta.ReasoningContent)
 					}
 					toolCalls = choice.Delta.ToolCalls
 				}
@@ -846,5 +826,176 @@ func (e *ChatCompletionToClaudeMessages) mapFinishReason(fr string) string {
 		return "tool_use"
 	default:
 		return fr // Fallback
+	}
+}
+
+// openaiImagePart converts an Anthropic image source into a chat/completions
+// image_url part. It returns nil when the source carries no usable image: an
+// image_url part with an empty URL is rejected by most backends, so emitting
+// nothing beats emitting a broken part.
+func openaiImagePart(src *anthropic.MessageContentSource) *openai.MessageContentItem {
+	if src == nil {
+		return nil
+	}
+	var url string
+	switch src.Type {
+	case "base64":
+		if len(src.Data) == 0 {
+			return nil
+		}
+		var data string
+		if err := json.Unmarshal(src.Data, &data); err != nil || data == "" {
+			return nil
+		}
+		mediaType := src.MediaType
+		if mediaType == "" {
+			mediaType = "image/jpeg"
+		}
+		url = fmt.Sprintf("data:%s;base64,%s", mediaType, data)
+	case "url":
+		url = src.Url
+	}
+	if url == "" {
+		return nil
+	}
+	return &openai.MessageContentItem{
+		Type:     "image_url",
+		ImageURL: &openai.MessageContentItemImageURL{URL: url},
+	}
+}
+
+// toolResultContent converts an Anthropic tool_result content into the content
+// of a chat/completions `tool` message.
+//
+// Text blocks and images both stay on the tool message: the message content is
+// a plain string when the result is text only, and a multipart array otherwise,
+// with the text parts first and every image part after them. A result that
+// carries nothing convertible yields an empty string, which is what a result
+// with no content produced before.
+func toolResultContent(content anthropic.MessageContent) openai.MessageContent {
+	var blocks anthropic.MessageContentBlockArray
+	switch c := content.(type) {
+	case anthropic.MessageContentString:
+		return openai.MessageContentString(c)
+	case anthropic.MessageContentBlockArray:
+		blocks = c
+	case *anthropic.MessageContentBlockArray:
+		if c == nil {
+			return openai.MessageContentString("")
+		}
+		blocks = *c
+	default:
+		return openai.MessageContentString("")
+	}
+
+	text := anthropicContentText(blocks)
+	var parts []*openai.MessageContentItem
+	if text != "" {
+		parts = append(parts, &openai.MessageContentItem{
+			Type: anthropic.MessageContentTextType,
+			Text: text,
+		})
+	}
+	for _, block := range blocks {
+		if b, ok := block.(*anthropic.ImageBlockParam); ok && b != nil {
+			if part := openaiImagePart(b.Source); part != nil {
+				parts = append(parts, part)
+			}
+		}
+	}
+
+	// A text-only result keeps the plain-string form the converter has always
+	// emitted for tool messages; only a result carrying media needs the array.
+	if len(parts) == 0 {
+		return openai.MessageContentString("")
+	}
+	if len(parts) == 1 && parts[0].Type == anthropic.MessageContentTextType {
+		return openai.MessageContentString(parts[0].Text)
+	}
+	return openai.MessageContentArray(parts)
+}
+
+// anthropicContentText returns the text of an Anthropic message content.
+//
+// It deliberately does not use MessageContent.ExtractText: that flattens every
+// block type into one string (tool_use JSON, image/document placeholders, ...),
+// so it cannot tell an actual text block from a fallback rendering. Only text
+// blocks contribute here; non-text blocks are not representable as plain text
+// and are skipped. Text blocks are joined with a newline so adjacent blocks do
+// not run together.
+func anthropicContentText(content anthropic.MessageContent) string {
+	switch c := content.(type) {
+	case nil:
+		return ""
+	case anthropic.MessageContentString:
+		return string(c)
+	case anthropic.MessageContentBlockArray:
+		return joinAnthropicTextBlocks(c)
+	case *anthropic.MessageContentBlockArray:
+		if c == nil {
+			return ""
+		}
+		return joinAnthropicTextBlocks(*c)
+	default:
+		return ""
+	}
+}
+
+func joinAnthropicTextBlocks(blocks anthropic.MessageContentBlockArray) string {
+	var texts []string
+	for _, block := range blocks {
+		switch b := block.(type) {
+		case *anthropic.TextBlockParam:
+			if b != nil {
+				texts = append(texts, b.Text)
+			}
+		case *anthropic.ImageBlockParam,
+			*anthropic.DocumentBlockParam,
+			*anthropic.ThinkingBlockParam,
+			*anthropic.RedactedThinkingBlockParam,
+			*anthropic.ToolUseBlockParam,
+			*anthropic.ToolResultBlockParam,
+			*anthropic.GeneralBlockParam:
+			// Non-text blocks are not representable as system/tool text and must
+			// be handled by their own conversion path.
+		case nil:
+			// Null block entry; skip it.
+		default:
+			// Unknown block type; skip it.
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+// openaiContentText returns the text of an OpenAI message content.
+//
+// It deliberately does not use MessageContent.ExtractText, which appends
+// placeholder strings for image/video/file parts. Only text parts contribute
+// here; non-text parts are skipped. Text parts are concatenated without a
+// separator because streaming deltas must stay byte-accurate.
+func openaiContentText(content openai.MessageContent) string {
+	switch c := content.(type) {
+	case nil:
+		return ""
+	case openai.MessageContentString:
+		return string(c)
+	case openai.MessageContentArray:
+		var sb strings.Builder
+		for _, item := range c {
+			if item == nil {
+				continue
+			}
+			switch item.Type {
+			case "text":
+				sb.WriteString(item.Text)
+			case "image_url", "video_url", "file", "audio_url", "input_audio":
+				// Non-text parts cannot be represented as text; skip them.
+			default:
+				// Unknown part type; skip it.
+			}
+		}
+		return sb.String()
+	default:
+		return ""
 	}
 }
