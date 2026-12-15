@@ -50,14 +50,16 @@ type responsesItemAcc struct {
 	callID string
 	name   string
 
-	text       strings.Builder
-	sawText    bool
-	refusal    strings.Builder
-	sawRefusal bool
-	args       strings.Builder
-	sawArgs    bool
-	summary    strings.Builder
-	sawSummary bool
+	text         strings.Builder
+	sawText      bool
+	refusal      strings.Builder
+	sawRefusal   bool
+	args         strings.Builder
+	sawArgs      bool
+	reasoning    strings.Builder
+	sawReasoning bool
+	summary      strings.Builder
+	sawSummary   bool
 }
 
 // NewResponsesMerger returns a Merger for OpenAI Responses API streams.
@@ -118,6 +120,13 @@ func (m *responsesMerger) Merge(chunk *octollm.StreamChunk) error {
 			acc.sawRefusal = true
 		}
 
+	case "response.content_part.done":
+		acc := m.accFor(event)
+		if event.Part != nil && event.Part.Type == "reasoning_text" && acc.reasoning.Len() == 0 {
+			acc.reasoning.WriteString(event.Part.Text)
+			acc.sawReasoning = true
+		}
+
 	case "response.output_text.delta":
 		acc := m.accFor(event)
 		acc.text.WriteString(event.Delta)
@@ -155,12 +164,24 @@ func (m *responsesMerger) Merge(chunk *octollm.StreamChunk) error {
 		}
 		acc.sawArgs = true
 
-	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+	case "response.reasoning_text.delta":
+		acc := m.accFor(event)
+		acc.reasoning.WriteString(event.Delta)
+		acc.sawReasoning = true
+
+	case "response.reasoning_text.done":
+		acc := m.accFor(event)
+		if acc.reasoning.Len() == 0 && event.Text != "" {
+			acc.reasoning.WriteString(event.Text)
+		}
+		acc.sawReasoning = true
+
+	case "response.reasoning_summary_text.delta":
 		acc := m.accFor(event)
 		acc.summary.WriteString(event.Delta)
 		acc.sawSummary = true
 
-	case "response.reasoning_summary_text.done", "response.reasoning_text.done":
+	case "response.reasoning_summary_text.done":
 		acc := m.accFor(event)
 		if acc.summary.Len() == 0 && event.Text != "" {
 			acc.summary.WriteString(event.Text)
@@ -348,9 +369,15 @@ func (a *responsesItemAcc) build() *openai.ResponsesOutputItem {
 	switch {
 	case a.sawArgs || a.typ == "function_call":
 		item.Arguments = a.args.String()
-	case a.sawSummary || a.typ == "reasoning":
-		// A reasoning item whose summary never streamed stays summary-less
-		// rather than growing an empty summary part.
+	case a.sawReasoning || a.sawSummary || a.typ == "reasoning":
+		if a.sawReasoning {
+			item.Content = append(item.Content, &openai.ResponsesOutputContentItem{
+				Type: "reasoning_text",
+				Text: a.reasoning.String(),
+			})
+		}
+		// Reasoning content and summary are distinct channels. In particular, raw
+		// reasoning_text must not fall back to a summary_text part here.
 		if a.sawSummary {
 			item.Summary = []*openai.ResponsesReasoningSummaryPart{
 				{Type: "summary_text", Text: a.summary.String()},

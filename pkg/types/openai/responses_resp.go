@@ -51,6 +51,44 @@ type ResponsesOutputItem struct {
 	EncryptedContent string                           `json:"encrypted_content,omitempty"`
 }
 
+// MarshalJSON keeps the required empty arrays on message and reasoning items.
+// Codex uses output_item.added to create its active item; omitting content or
+// summary there makes it discard all subsequent deltas for that item.
+func (i ResponsesOutputItem) MarshalJSON() ([]byte, error) {
+	type Alias ResponsesOutputItem
+	emptyContent := func() []*ResponsesOutputContentItem {
+		return make([]*ResponsesOutputContentItem, 0)
+	}
+	emptySummary := func() []*ResponsesReasoningSummaryPart {
+		return make([]*ResponsesReasoningSummaryPart, 0)
+	}
+
+	switch i.Type {
+	case "message":
+		if i.Content == nil {
+			i.Content = emptyContent()
+		}
+		return json.Marshal(struct {
+			*Alias
+			Content []*ResponsesOutputContentItem `json:"content"`
+		}{Alias: (*Alias)(&i), Content: i.Content})
+	case "reasoning":
+		if i.Content == nil {
+			i.Content = emptyContent()
+		}
+		if i.Summary == nil {
+			i.Summary = emptySummary()
+		}
+		return json.Marshal(struct {
+			*Alias
+			Content []*ResponsesOutputContentItem    `json:"content"`
+			Summary []*ResponsesReasoningSummaryPart `json:"summary"`
+		}{Alias: (*Alias)(&i), Content: i.Content, Summary: i.Summary})
+	default:
+		return json.Marshal((*Alias)(&i))
+	}
+}
+
 func (i *ResponsesOutputItem) ExtractText() string {
 	if i == nil {
 		return ""
@@ -71,6 +109,19 @@ type ResponsesOutputContentItem struct {
 	Type    string `json:"type,omitempty"`
 	Text    string `json:"text,omitempty"`
 	Refusal string `json:"refusal,omitempty"`
+}
+
+// MarshalJSON keeps text on reasoning_text parts, including the empty part in
+// response.content_part.added.
+func (p ResponsesOutputContentItem) MarshalJSON() ([]byte, error) {
+	type Alias ResponsesOutputContentItem
+	if p.Type == "reasoning_text" {
+		return json.Marshal(struct {
+			*Alias
+			Text string `json:"text"`
+		}{Alias: (*Alias)(&p), Text: p.Text})
+	}
+	return json.Marshal((*Alias)(&p))
 }
 
 func (i *ResponsesOutputContentItem) ExtractText() string {

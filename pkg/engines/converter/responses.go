@@ -313,6 +313,23 @@ func responsesReasoningReplayText(src *openai.ResponsesInputReasoning) string {
 	return text.String()
 }
 
+func chatMessageText(content openai.MessageContent) string {
+	switch content := content.(type) {
+	case openai.MessageContentString:
+		return string(content)
+	case openai.MessageContentArray:
+		var text strings.Builder
+		for _, part := range content {
+			if part != nil && part.Type == "text" {
+				text.WriteString(part.Text)
+			}
+		}
+		return text.String()
+	default:
+		return ""
+	}
+}
+
 func mergeChatMessageContent(current, incoming openai.MessageContent) openai.MessageContent {
 	if current == nil {
 		return incoming
@@ -384,15 +401,14 @@ func (e *ChatCompletionToResponses) convertNonStreamResponseBody(ctx context.Con
 		if msg != nil {
 			outputIndex := 0
 
-			// Reasoning -> reasoning item
+			// Reasoning -> raw reasoning_text content.
 			if msg.ReasoningContent != nil {
-				if reasoning := msg.ReasoningContent.ExtractText(); reasoning != "" {
+				if reasoning := chatMessageText(msg.ReasoningContent); reasoning != "" {
 					dst.Output = append(dst.Output, &openai.ResponsesOutputItem{
-						ID:   fmt.Sprintf("rs_%d", outputIndex),
-						Type: "reasoning",
-						Summary: []*openai.ResponsesReasoningSummaryPart{
-							{Type: "summary_text", Text: reasoning},
-						},
+						ID:      fmt.Sprintf("rs_%d", outputIndex),
+						Type:    "reasoning",
+						Content: []*openai.ResponsesOutputContentItem{{Type: "reasoning_text", Text: reasoning}},
+						Summary: make([]*openai.ResponsesReasoningSummaryPart, 0),
 					})
 					outputIndex++
 				}
@@ -400,7 +416,7 @@ func (e *ChatCompletionToResponses) convertNonStreamResponseBody(ctx context.Con
 
 			// Text -> message item
 			if msg.Content != nil {
-				if text := msg.Content.ExtractText(); text != "" {
+				if text := chatMessageText(msg.Content); text != "" {
 					dst.Output = append(dst.Output, &openai.ResponsesOutputItem{
 						ID:   fmt.Sprintf("msg_%d", outputIndex),
 						Type: "message",
@@ -526,9 +542,10 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 			switch currentKind {
 			case kindText:
 				textItem := &openai.ResponsesOutputItem{
-					ID:   fmt.Sprintf("msg_%d", outputIndex),
-					Type: "message",
-					Role: "assistant",
+					ID:     fmt.Sprintf("msg_%d", outputIndex),
+					Type:   "message",
+					Role:   "assistant",
+					Status: "completed",
 					Content: []*openai.ResponsesOutputContentItem{
 						{Type: "output_text", Text: textBuffer},
 					},
@@ -545,15 +562,20 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 				finalOutput = append(finalOutput, textItem)
 				textBuffer = ""
 			case kindReasoning:
+				itemID := fmt.Sprintf("rs_%d", outputIndex)
 				reasoningItem := &openai.ResponsesOutputItem{
-					ID:   fmt.Sprintf("rs_%d", outputIndex),
-					Type: "reasoning",
-					Summary: []*openai.ResponsesReasoningSummaryPart{
-						{Type: "summary_text", Text: reasoningBuffer},
-					},
+					ID:      itemID,
+					Type:    "reasoning",
+					Status:  "completed",
+					Content: []*openai.ResponsesOutputContentItem{{Type: "reasoning_text", Text: reasoningBuffer}},
+					Summary: make([]*openai.ResponsesReasoningSummaryPart, 0),
 				}
 				_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
-					Type: "response.reasoning_summary_text.done", Text: reasoningBuffer, ItemID: fmt.Sprintf("rs_%d", outputIndex), OutputIdx: intPtr(outputIndex),
+					Type: "response.reasoning_text.done", Text: reasoningBuffer, ItemID: itemID, OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0),
+				})
+				_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+					Type: "response.content_part.done", ItemID: itemID, OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0),
+					Part: &openai.ResponsesOutputContentItem{Type: "reasoning_text", Text: reasoningBuffer},
 				})
 				_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
 					Type: "response.output_item.done", OutputIdx: intPtr(outputIndex), Item: reasoningItem,
@@ -659,10 +681,10 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 				choice := openaiChunk.Choices[0]
 				if choice.Delta != nil {
 					if choice.Delta.Content != nil {
-						deltaContent = choice.Delta.Content.ExtractText()
+						deltaContent = chatMessageText(choice.Delta.Content)
 					}
 					if choice.Delta.ReasoningContent != nil {
-						reasoningContent = choice.Delta.ReasoningContent.ExtractText()
+						reasoningContent = chatMessageText(choice.Delta.ReasoningContent)
 					}
 					toolCalls = choice.Delta.ToolCalls
 				}
@@ -674,7 +696,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 				pendingUsage = openaiChunk.Usage
 			}
 
-			// Reasoning delta -> reasoning item + summary text delta.
+			// Reasoning delta -> reasoning item + raw reasoning_text content.
 			if reasoningContent != "" {
 				if currentKind != kindReasoning {
 					closeCurrent()
@@ -682,18 +704,29 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 					itemID := fmt.Sprintf("rs_%d", outputIndex)
 					if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
 						Type: "response.output_item.added", OutputIdx: intPtr(outputIndex),
-						Item: &openai.ResponsesOutputItem{ID: itemID, Type: "reasoning", Summary: []*openai.ResponsesReasoningSummaryPart{}},
+						Item: &openai.ResponsesOutputItem{
+							ID: itemID, Type: "reasoning", Status: "in_progress",
+							Content: make([]*openai.ResponsesOutputContentItem, 0),
+							Summary: make([]*openai.ResponsesReasoningSummaryPart, 0),
+						},
 					}); err != nil {
 						slog.ErrorContext(ctx, fmt.Sprintf("failed to send output_item.added event: %v", err))
+						continue
+					}
+					if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+						Type: "response.content_part.added", ItemID: itemID, OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0),
+						Part: &openai.ResponsesOutputContentItem{Type: "reasoning_text"},
+					}); err != nil {
+						slog.ErrorContext(ctx, fmt.Sprintf("failed to send reasoning content_part.added event: %v", err))
 						continue
 					}
 					currentKind = kindReasoning
 				}
 				reasoningBuffer += reasoningContent
 				if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
-					Type: "response.reasoning_summary_text.delta", ItemID: fmt.Sprintf("rs_%d", outputIndex), OutputIdx: intPtr(outputIndex), Delta: reasoningContent,
+					Type: "response.reasoning_text.delta", ItemID: fmt.Sprintf("rs_%d", outputIndex), OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0), Delta: reasoningContent,
 				}); err != nil {
-					slog.ErrorContext(ctx, fmt.Sprintf("failed to send reasoning_summary_text.delta event: %v", err))
+					slog.ErrorContext(ctx, fmt.Sprintf("failed to send reasoning_text.delta event: %v", err))
 				}
 			}
 
@@ -705,7 +738,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 					itemID := fmt.Sprintf("msg_%d", outputIndex)
 					if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
 						Type: "response.output_item.added", OutputIdx: intPtr(outputIndex),
-						Item: &openai.ResponsesOutputItem{ID: itemID, Type: "message", Role: "assistant", Content: []*openai.ResponsesOutputContentItem{}},
+						Item: &openai.ResponsesOutputItem{ID: itemID, Type: "message", Role: "assistant", Status: "in_progress", Content: []*openai.ResponsesOutputContentItem{}},
 					}); err != nil {
 						slog.ErrorContext(ctx, fmt.Sprintf("failed to send output_item.added event: %v", err))
 						continue
