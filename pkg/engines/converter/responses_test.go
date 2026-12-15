@@ -2,7 +2,9 @@ package converter
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -78,6 +80,73 @@ func TestChatCompletionToResponses_NonStream_SimpleText(t *testing.T) {
 	testChatCompletionToResponses_NonStream(t, responsesReqJSON, expectedChatReqJSON, chatRespJSON, expectedResponsesRespJSON)
 }
 
+func TestChatCompletionToResponses_Process_ConcurrentToolMaps(t *testing.T) {
+	converter := NewChatCompletionToResponses(octollm.EngineFunc(func(req *octollm.Request) (*octollm.Response, error) {
+		parsed, err := req.Body.Parsed()
+		if err != nil {
+			return nil, err
+		}
+		chatReq := parsed.(*openai.ChatCompletionRequest)
+		chatName := ""
+		if len(chatReq.Tools) > 0 && chatReq.Tools[0].Function != nil && chatReq.Tools[0].Function.Name != nil {
+			chatName = *chatReq.Tools[0].Function.Name
+		}
+		chatResp := &openai.ChatCompletionResponse{
+			ID: "concurrent", Object: "chat.completion", Model: chatReq.Model,
+			Choices: []*openai.ChatCompletionChoice{{
+				FinishReason: "tool_calls",
+				Message: &openai.Message{Role: "assistant", ToolCalls: []*openai.MessageToolCall{{
+					ID: "call_1", Type: "function", Function: &openai.ToolCallFunction{Name: chatName, Arguments: "{}"},
+				}}},
+			}},
+		}
+		return &octollm.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+			Body:       octollm.NewBodyFromParsed(chatResp, &octollm.JSONParser[openai.ChatCompletionResponse]{}),
+		}, nil
+	}))
+
+	const requestCount = 32
+	errs := make(chan error, requestCount)
+	var wg sync.WaitGroup
+	for i := 0; i < requestCount; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			namespace := fmt.Sprintf("namespace_%d", i)
+			httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://localhost/v1/responses", nil)
+			if err != nil {
+				errs <- err
+				return
+			}
+			req := octollm.NewRequest(httpReq, octollm.APIFormatResponses)
+			body := fmt.Sprintf(`{"model":"m","input":"hi","tools":[{"type":"namespace","name":%q,"tools":[{"type":"function","name":"close_agent"}]}]}`, namespace)
+			req.Body = octollm.NewBodyFromBytes([]byte(body), &octollm.JSONParser[openai.ResponsesRequest]{})
+
+			resp, err := converter.Process(req)
+			if err != nil {
+				errs <- err
+				return
+			}
+			parsed, err := resp.Body.Parsed()
+			if err != nil {
+				errs <- err
+				return
+			}
+			response := parsed.(*openai.ResponsesResponse)
+			if len(response.Output) != 1 || response.Output[0].Name != "close_agent" || response.Output[0].Namespace != namespace {
+				errs <- fmt.Errorf("namespace %s restored incorrectly: %+v", namespace, response.Output)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+}
+
 func testChatCompletionToResponses_convertRequestBody(t *testing.T, responsesReqJSON, expectedChatReqJSON string) {
 	ctx := context.Background()
 	httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
@@ -85,7 +154,7 @@ func testChatCompletionToResponses_convertRequestBody(t *testing.T, responsesReq
 	req.Body = octollm.NewBodyFromBytes([]byte(responsesReqJSON), &octollm.JSONParser[openai.ResponsesRequest]{})
 
 	converter := NewChatCompletionToResponses(nil)
-	newBody, err := converter.convertRequestBody(ctx, req.Body)
+	newBody, err := converter.convertRequestBody(ctx, req.Body, newResponsesConversion())
 	require.NoError(t, err)
 
 	bytes, err := newBody.Bytes()
@@ -337,6 +406,90 @@ func TestChatCompletionToResponses_convertRequestBody_ToolChoiceObject(t *testin
 	testChatCompletionToResponses_convertRequestBody(t, responsesReqJSON, expectedChatReqJSON)
 }
 
+func TestChatCompletionToResponses_convertRequestBody_NamespacedTools(t *testing.T) {
+	responsesReqJSON := `{
+		"model":"gpt-5.4",
+		"tools":[
+			{"type":"namespace","name":"multi_agent_v1","tools":[{"type":"function","name":"close_agent","parameters":{"type":"object"}}]},
+			{"type":"function","name":"multi_agent_v1__close_agent","parameters":{"type":"object"}},
+			{"type":"namespace","name":"multi_agent_v2","tools":[{"type":"function","name":"close_agent","parameters":{"type":"object"}}]}
+		],
+		"tool_choice":{"type":"function","name":"close_agent","namespace":"multi_agent_v1"},
+		"input":[
+			{"type":"function_call","call_id":"call_1","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"},
+			{"type":"function_call_output","call_id":"call_1","output":"closed"},
+			{"type":"function_call","call_id":"call_2","name":"multi_agent_v1__close_agent","arguments":"{}"}
+		]
+	}`
+	expectedChatReqJSON := `{
+		"model":"gpt-5.4",
+		"messages":[
+			{"role":"assistant","tool_calls":[{"id":"call_1","index":0,"type":"function","function":{"name":"multi_agent_v1__close_agent","arguments":"{}"}}]},
+			{"role":"tool","tool_call_id":"call_1","content":"closed"},
+			{"role":"assistant","tool_calls":[{"id":"call_2","index":1,"type":"function","function":{"name":"multi_agent_v1__close_agent__2","arguments":"{}"}}]}
+		],
+		"tools":[
+			{"type":"function","function":{"name":"multi_agent_v1__close_agent","description":"","parameters":{"type":"object"}}},
+			{"type":"function","function":{"name":"multi_agent_v1__close_agent__2","description":"","parameters":{"type":"object"}}},
+			{"type":"function","function":{"name":"multi_agent_v2__close_agent","description":"","parameters":{"type":"object"}}}
+		],
+		"tool_choice":{"type":"function","function":{"name":"multi_agent_v1__close_agent"}}
+	}`
+
+	testChatCompletionToResponses_convertRequestBody(t, responsesReqJSON, expectedChatReqJSON)
+}
+
+func TestChatCompletionToResponses_convertRequestBody_CustomAndToolSearch(t *testing.T) {
+	responsesReqJSON := `{
+		"model":"gpt-5.4",
+		"tools":[
+			{"type":"custom","name":"apply_patch","description":"Apply a patch","format":{"type":"grammar","syntax":"lark"}},
+			{"type":"tool_search","execution":"client"}
+		],
+		"tool_choice":{"type":"custom","name":"apply_patch"},
+		"input":[
+			{"type":"custom_tool_call","call_id":"call_patch","name":"apply_patch","input":"*** Begin Patch\n*** End Patch"},
+			{"type":"custom_tool_call_output","call_id":"call_patch","output":"ok"},
+			{"type":"tool_search_call","call_id":"call_search","execution":"client","arguments":{"query":"shell"}},
+			{"type":"tool_search_output","call_id":"call_search","output":[],"tools":[{"type":"namespace","name":"multi_agent_v1","tools":[{"type":"function","name":"close_agent","parameters":{"type":"object"}}]}]},
+			{"type":"function_call","call_id":"call_close","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"}
+		]
+	}`
+	expectedChatReqJSON := `{
+		"model":"gpt-5.4",
+		"messages":[
+			{"role":"assistant","tool_calls":[{"id":"call_patch","index":0,"type":"custom","custom":{"name":"apply_patch","input":"*** Begin Patch\n*** End Patch"}}]},
+			{"role":"tool","tool_call_id":"call_patch","content":"ok"},
+			{"role":"assistant","tool_calls":[{"id":"call_search","index":1,"type":"function","function":{"name":"tool_search","arguments":"{\"query\":\"shell\"}"}}]},
+			{"role":"tool","tool_call_id":"call_search","content":"{\"type\":\"tool_search_output\",\"call_id\":\"call_search\",\"output\":[],\"tools\":[{\"type\":\"namespace\",\"name\":\"multi_agent_v1\",\"tools\":[{\"type\":\"function\",\"name\":\"close_agent\",\"parameters\":{\"type\":\"object\"}}]}]}"},
+			{"role":"assistant","tool_calls":[{"id":"call_close","index":2,"type":"function","function":{"name":"multi_agent_v1__close_agent","arguments":"{}"}}]}
+		],
+		"tools":[
+			{"type":"custom","custom":{"name":"apply_patch","description":"Apply a patch","format":{"type":"grammar","syntax":"lark"}}},
+			{"type":"function","function":{"name":"tool_search","description":"Search and load Codex tools, plugins, connectors, and MCP namespaces for the current task.","parameters":{"type":"object","properties":{"query":{"type":"string","description":"Search query for tools or connectors to load."},"limit":{"type":"integer","description":"Maximum number of tool groups to return."}},"required":["query"]}}},
+			{"type":"function","function":{"name":"multi_agent_v1__close_agent","description":"","parameters":{"type":"object"}}}
+		],
+		"tool_choice":{"type":"custom","custom":{"name":"apply_patch"}}
+	}`
+
+	testChatCompletionToResponses_convertRequestBody(t, responsesReqJSON, expectedChatReqJSON)
+}
+
+func TestChatCompletionToResponses_convertRequestBody_ToolSearchChoice(t *testing.T) {
+	req := octollm.NewBodyFromBytes([]byte(`{"model":"m","input":"hi","tools":[{"type":"tool_search"}],"tool_choice":{"type":"tool_search"}}`), &octollm.JSONParser[openai.ResponsesRequest]{})
+	converter := NewChatCompletionToResponses(nil)
+	newBody, err := converter.convertRequestBody(context.Background(), req, newResponsesConversion())
+	require.NoError(t, err)
+	parsed, err := newBody.Parsed()
+	require.NoError(t, err)
+	chatReq := parsed.(*openai.ChatCompletionRequest)
+	choice, ok := chatReq.ToolChoice.(openai.ToolChoiceObject)
+	require.True(t, ok)
+	require.NotNil(t, choice.Function)
+	assert.Equal(t, responsesToolSearchName, choice.Function.Name)
+	require.Len(t, chatReq.Tools, 1)
+}
+
 func TestChatCompletionToResponses_convertRequestBody_SamplingAndReasoning(t *testing.T) {
 	responsesReqJSON := `{
 		"model": "gpt-5",
@@ -431,17 +584,27 @@ func TestChatCompletionToResponses_convertRequestBody_TextWithoutFormat(t *testi
 	testChatCompletionToResponses_convertRequestBody(t, responsesReqJSON, expectedChatReqJSON)
 }
 
-func testChatCompletionToResponses_convertNonStreamResponseBody(t *testing.T, chatRespJSON, expectedResponsesRespJSON string) {
+func testChatCompletionToResponses_convertNonStreamResponseBodyWithConversion(t *testing.T, chatRespJSON, expectedResponsesRespJSON string, conversion *responsesConversion) {
 	ctx := context.Background()
 	srcBody := octollm.NewBodyFromBytes([]byte(chatRespJSON), &octollm.JSONParser[openai.ChatCompletionResponse]{})
 
 	converter := NewChatCompletionToResponses(nil)
-	newBody, err := converter.convertNonStreamResponseBody(ctx, srcBody)
+	newBody, err := converter.convertNonStreamResponseBody(ctx, srcBody, conversion)
 	require.NoError(t, err)
 
 	bytes, err := newBody.Bytes()
 	require.NoError(t, err)
 	assert.JSONEq(t, expectedResponsesRespJSON, string(bytes))
+}
+
+func testChatCompletionToResponses_convertNonStreamResponseBody(t *testing.T, chatRespJSON, expectedResponsesRespJSON string) {
+	testChatCompletionToResponses_convertNonStreamResponseBodyWithConversion(t, chatRespJSON, expectedResponsesRespJSON, newResponsesConversion())
+}
+
+func testChatCompletionToResponses_convertNonStreamResponseBodyWithTools(t *testing.T, chatRespJSON, expectedResponsesRespJSON string, tools []*openai.ResponseTool) {
+	conversion := newResponsesConversion()
+	conversion.registerTools(tools)
+	testChatCompletionToResponses_convertNonStreamResponseBodyWithConversion(t, chatRespJSON, expectedResponsesRespJSON, conversion)
 }
 
 func TestChatCompletionToResponses_convertNonStreamResponseBody_ToolCall(t *testing.T) {
@@ -475,6 +638,49 @@ func TestChatCompletionToResponses_convertNonStreamResponseBody_Reasoning(t *tes
 	}`
 
 	testChatCompletionToResponses_convertNonStreamResponseBody(t, chatRespJSON, expectedResponsesRespJSON)
+}
+
+func TestChatCompletionToResponses_convertNonStreamResponseBody_ToolVariants(t *testing.T) {
+	chatRespJSON := `{
+		"id":"tools_1","object":"chat.completion","created":1,"model":"gpt-5.4",
+		"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","reasoning_content":"Think","tool_calls":[
+			{"id":"call_custom","index":0,"type":"custom","custom":{"name":"apply_patch","input":"*** Begin Patch\n*** End Patch"}},
+			{"id":"call_search","index":1,"type":"function","function":{"name":"tool_search","arguments":"{\"query\":\"shell\",\"limit\":3}"}},
+			{"id":"call_close","index":2,"type":"function","function":{"name":"multi_agent_v1__close_agent","arguments":"{}"}}
+		]}}],
+		"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18}
+	}`
+	expectedResponsesRespJSON := `{
+		"id":"tools_1","object":"response","created_at":1,"status":"completed","model":"gpt-5.4",
+		"output":[
+			{"id":"rs_0","type":"reasoning","content":[{"type":"reasoning_text","text":"Think"}],"summary":[]},
+			{"id":"ctc_1","type":"custom_tool_call","call_id":"call_custom","name":"apply_patch","input":"*** Begin Patch\n*** End Patch"},
+			{"id":"tsc_2","type":"tool_search_call","call_id":"call_search","execution":"client","arguments":{"query":"shell","limit":3}},
+			{"id":"fc_3","type":"function_call","call_id":"call_close","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"}
+		],
+		"usage":{"input_tokens":10,"output_tokens":8,"total_tokens":18}
+	}`
+	tools := []*openai.ResponseTool{
+		{Type: "custom", Name: "apply_patch"},
+		{Type: "tool_search", Execution: "client"},
+		{Type: "namespace", Name: "multi_agent_v1", Tools: []*openai.ResponseTool{{Type: "function", Name: "close_agent"}}},
+	}
+
+	testChatCompletionToResponses_convertNonStreamResponseBodyWithTools(t, chatRespJSON, expectedResponsesRespJSON, tools)
+}
+
+func TestChatCompletionToResponses_convertNonStreamResponseBody_CustomDoesNotUseFunctionMap(t *testing.T) {
+	chatRespJSON := `{
+		"id":"custom_collision","object":"chat.completion","created":1,"model":"m",
+		"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"call_1","index":0,"type":"custom","custom":{"name":"ns__apply_patch","input":"patch"}}]}}]
+	}`
+	expectedResponsesRespJSON := `{
+		"id":"custom_collision","object":"response","created_at":1,"status":"completed","model":"m",
+		"output":[{"id":"ctc_0","type":"custom_tool_call","call_id":"call_1","name":"ns__apply_patch","input":"patch"}]
+	}`
+	tools := []*openai.ResponseTool{{Type: "namespace", Name: "ns", Tools: []*openai.ResponseTool{{Type: "function", Name: "apply_patch"}}}}
+
+	testChatCompletionToResponses_convertNonStreamResponseBodyWithTools(t, chatRespJSON, expectedResponsesRespJSON, tools)
 }
 
 func TestChatCompletionToResponses_convertNonStreamResponseBody_Length(t *testing.T) {
@@ -606,6 +812,10 @@ func TestChatCompletionToResponses_convertNonStreamResponseBody_TerminalSemantic
 }
 
 func runChatCompletionToResponses_convertStreamResponse(t *testing.T, chatChunks []string) []string {
+	return runChatCompletionToResponses_convertStreamResponseWithConversion(t, chatChunks, newResponsesConversion())
+}
+
+func runChatCompletionToResponses_convertStreamResponseWithConversion(t *testing.T, chatChunks []string, conversion *responsesConversion) []string {
 	httpReq, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "/", nil)
 	req := octollm.NewRequest(httpReq, octollm.APIFormatResponses)
 	converter := NewChatCompletionToResponses(nil)
@@ -623,7 +833,7 @@ func runChatCompletionToResponses_convertStreamResponse(t *testing.T, chatChunks
 	}()
 	inStream := octollm.NewStreamChan(inCh, closeFunc)
 
-	dstStream, err := converter.convertStreamResponse(req, inStream)
+	dstStream, err := converter.convertStreamResponse(req, inStream, conversion)
 	require.NoError(t, err)
 
 	var responsesChunks []string
@@ -692,6 +902,49 @@ func TestChatCompletionToResponses_convertStreamResponse_ToolCall(t *testing.T) 
 	}
 
 	testChatCompletionToResponses_convertStreamResponse(t, chatChunks, expectedResponsesChunks)
+}
+
+func TestChatCompletionToResponses_convertStreamResponse_ToolVariants(t *testing.T) {
+	conversion := newResponsesConversion()
+	conversion.registerTools([]*openai.ResponseTool{
+		{Type: "namespace", Name: "multi_agent_v1", Tools: []*openai.ResponseTool{{Type: "function", Name: "close_agent"}}},
+		{Type: "custom", Name: "apply_patch"},
+		{Type: "tool_search", Execution: "client"},
+	})
+	chatChunks := []string{
+		`{"id":"tools_2","object":"chat.completion.chunk","created":1,"model":"gpt-5.4","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_close","type":"function","function":{"name":"multi_agent_v1__close_agent","arguments":"{}"}}]},"finish_reason":null}]}`,
+		`{"id":"tools_2","object":"chat.completion.chunk","created":1,"model":"gpt-5.4","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_custom","type":"custom","custom":{"name":"apply_patch","input":"patch "}}]},"finish_reason":null}]}`,
+		`{"id":"tools_2","object":"chat.completion.chunk","created":1,"model":"gpt-5.4","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"type":"custom","custom":{"name":"","input":"input"}}]},"finish_reason":null}]}`,
+		`{"id":"tools_2","object":"chat.completion.chunk","created":1,"model":"gpt-5.4","choices":[{"index":0,"delta":{"tool_calls":[{"index":2,"id":"call_search","type":"function","function":{"name":"tool_search","arguments":"{\"query\":"}}]},"finish_reason":null}]}`,
+		`{"id":"tools_2","object":"chat.completion.chunk","created":1,"model":"gpt-5.4","choices":[{"index":0,"delta":{"tool_calls":[{"index":2,"function":{"name":"","arguments":"\"shell\"}"}}]},"finish_reason":null}]}`,
+		`{"id":"tools_2","object":"chat.completion.chunk","created":1,"model":"gpt-5.4","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+		`{"id":"tools_2","object":"chat.completion.chunk","created":1,"model":"gpt-5.4","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18}}`,
+		`[DONE]`,
+	}
+	expectedResponsesChunks := []string{
+		`{"type":"response.created","response":{"id":"tools_2","object":"response","created_at":1,"status":"in_progress","model":"gpt-5.4","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_0","type":"function_call","call_id":"call_close","name":"close_agent","namespace":"multi_agent_v1"}}`,
+		`{"type":"response.function_call_arguments.delta","item_id":"fc_0","output_index":0,"delta":"{}"}`,
+		`{"type":"response.function_call_arguments.done","item_id":"fc_0","output_index":0,"arguments":"{}"}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_0","type":"function_call","call_id":"call_close","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"}}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"id":"ctc_1","type":"custom_tool_call","status":"in_progress","call_id":"call_custom","name":"apply_patch","input":""}}`,
+		`{"type":"response.custom_tool_call_input.delta","item_id":"ctc_1","output_index":1,"delta":"patch "}`,
+		`{"type":"response.custom_tool_call_input.delta","item_id":"ctc_1","output_index":1,"delta":"input"}`,
+		`{"type":"response.custom_tool_call_input.done","item_id":"ctc_1","output_index":1,"input":"patch input"}`,
+		`{"type":"response.output_item.done","output_index":1,"item":{"id":"ctc_1","type":"custom_tool_call","status":"completed","call_id":"call_custom","name":"apply_patch","input":"patch input"}}`,
+		`{"type":"response.output_item.added","output_index":2,"item":{"id":"tsc_2","type":"tool_search_call","status":"in_progress","call_id":"call_search","execution":"client","arguments":{}}}`,
+		`{"type":"response.function_call_arguments.delta","item_id":"tsc_2","output_index":2,"delta":"{\"query\":"}`,
+		`{"type":"response.function_call_arguments.delta","item_id":"tsc_2","output_index":2,"delta":"\"shell\"}"}`,
+		`{"type":"response.function_call_arguments.done","item_id":"tsc_2","output_index":2,"arguments":"{\"query\":\"shell\"}"}`,
+		`{"type":"response.output_item.done","output_index":2,"item":{"id":"tsc_2","type":"tool_search_call","status":"completed","call_id":"call_search","execution":"client","arguments":{"query":"shell"}}}`,
+		`{"type":"response.completed","response":{"id":"tools_2","object":"response","created_at":1,"status":"completed","model":"gpt-5.4","output":[{"id":"fc_0","type":"function_call","call_id":"call_close","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"},{"id":"ctc_1","type":"custom_tool_call","status":"completed","call_id":"call_custom","name":"apply_patch","input":"patch input"},{"id":"tsc_2","type":"tool_search_call","status":"completed","call_id":"call_search","execution":"client","arguments":{"query":"shell"}}],"usage":{"input_tokens":10,"output_tokens":8,"total_tokens":18}}}`,
+	}
+
+	responsesChunks := runChatCompletionToResponses_convertStreamResponseWithConversion(t, chatChunks, conversion)
+	require.Len(t, responsesChunks, len(expectedResponsesChunks))
+	for i, expected := range expectedResponsesChunks {
+		require.JSONEq(t, expected, responsesChunks[i])
+	}
 }
 
 func TestChatCompletionToResponses_convertStreamResponse_ReasoningOnlyLength(t *testing.T) {

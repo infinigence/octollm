@@ -145,6 +145,10 @@ func TestChatCompletionStreamChunk_ParseJLexer(t *testing.T) {
 			JSON: `{"id":"chatcmpl-123","object":"chat.completion.chunk","created":1694268190,"model":"gpt-4","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"loc"}}]},"finish_reason":null}]}`,
 		},
 		{
+			Name: "CustomToolCallDelta",
+			JSON: `{"id":"chatcmpl-123","object":"chat.completion.chunk","created":1694268190,"model":"gpt-4","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_custom","type":"custom","custom":{"name":"apply_patch","input":"patch"}}]},"finish_reason":null}]}`,
+		},
+		{
 			Name: "FinalChunk_WithUsage",
 			JSON: `{"id":"chatcmpl-123","object":"chat.completion.chunk","created":1694268190,"model":"gpt-4","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":12,"total_tokens":21}}`,
 		},

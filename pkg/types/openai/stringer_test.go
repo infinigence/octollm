@@ -641,6 +641,25 @@ func TestResponsesResponse_String(t *testing.T) {
 }`,
 		},
 		{
+			name: "tool variants log structure without payloads",
+			json: `{
+				"id":"resp_tools",
+				"output":[
+					{"id":"fc_0","type":"function_call","call_id":"call_1","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"},
+					{"id":"ctc_1","type":"custom_tool_call","call_id":"call_2","name":"apply_patch","input":"secret patch"},
+					{"id":"tsc_2","type":"tool_search_call","call_id":"call_3","execution":"client","arguments":{}}
+				]
+			}`,
+			expected: `(ResponsesResponse) {
+  ID: "resp_tools"
+  Created: 0
+  Output: len(3)
+    {id=fc_0, type=function_call, call_id=call_1, name=close_agent, namespace=multi_agent_v1, args_len=2}
+    {id=ctc_1, type=custom_tool_call, call_id=call_2, name=apply_patch, input_len=12}
+    {id=tsc_2, type=tool_search_call, call_id=call_3, args_len=2, execution=client}
+}`,
+		},
+		{
 			name: "minimal usage",
 			json: `{
 				"id": "resp_2",
@@ -811,7 +830,7 @@ func TestResponsesRequest_String(t *testing.T) {
 			json: `{
 				"model": "gpt-5",
 				"input": [
-					{"type": "function_call", "call_id": "call_1", "name": "get_weather", "arguments": "{\"city\":\"SF\"}"},
+					{"type": "function_call", "call_id": "call_1", "name": "get_weather", "namespace": "weather_v1", "arguments": "{\"city\":\"SF\"}"},
 					{"type": "function_call_output", "call_id": "call_1", "output": "sunny"},
 					{"type": "function_call_output", "call_id": "call_2", "output": [{"type": "input_text", "text": "rainy"}]},
 					{"type": "reasoning", "id": "rs_1", "content": [{"type": "reasoning_text", "text": "raw think"}], "summary": [{"type": "summary_text", "text": "think"}], "encrypted_content": "abcd"},
@@ -822,7 +841,7 @@ func TestResponsesRequest_String(t *testing.T) {
 			expected: `(ResponsesRequest) {
   Model: "gpt-5"
   Input: len(5)
-    {type=function_call, call_id=call_1, name=get_weather, args_len=13}
+    {type=function_call, call_id=call_1, name=get_weather, namespace=weather_v1, args_len=13}
     {type=function_call_output, call_id=call_1, output=string(len=5)}
     {type=function_call_output, call_id=call_2, output=[input_text(len=5), ]}
     {type=reasoning, id=rs_1, content=[reasoning_text(len=9), ], summary=[summary_text(len=5), ], encrypted_len=4}

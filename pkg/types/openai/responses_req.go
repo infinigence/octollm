@@ -65,14 +65,16 @@ type ResponsesTextFormat struct {
 	Strict      *bool           `json:"strict,omitempty"`
 }
 
-// ResponseTool is a function tool definition in the Responses API. Unlike the
-// chat-completions `Tool`, the name/description/parameters sit at the top level
-// rather than nested under a `function` object.
+// ResponseTool is a tool definition in the Responses API. Function and custom
+// tools carry their metadata at the top level; a namespace contains child tools.
 type ResponseTool struct {
-	Type        string          `json:"type"` // "function"
+	Type        string          `json:"type"` // "function", "custom", "tool_search", "namespace"
 	Name        string          `json:"name,omitempty"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
+	Format      json.RawMessage `json:"format,omitempty"`
+	Execution   string          `json:"execution,omitempty"`
+	Tools       []*ResponseTool `json:"tools,omitempty"`
 }
 
 // ResponsesToolChoiceValue is the Responses `tool_choice` field: a string
@@ -86,8 +88,9 @@ type ResponsesToolChoiceString string
 func (ResponsesToolChoiceString) isResponsesToolChoice() {}
 
 type ResponsesToolChoiceObject struct {
-	Type string `json:"type"` // "function"
-	Name string `json:"name,omitempty"`
+	Type      string `json:"type"` // "function", "custom", "tool_search", "namespace"
+	Name      string `json:"name,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
 }
 
 func (ResponsesToolChoiceObject) isResponsesToolChoice() {}
@@ -204,6 +207,30 @@ func unmarshalResponsesInputItem(data []byte) (ResponsesInputItem, error) {
 			return nil, err
 		}
 		return &v, nil
+	case "custom_tool_call":
+		var v ResponsesInputCustomToolCall
+		if err := json.Unmarshal(data, &v); err != nil {
+			return nil, err
+		}
+		return &v, nil
+	case "custom_tool_call_output":
+		var v ResponsesInputCustomToolCallOutput
+		if err := json.Unmarshal(data, &v); err != nil {
+			return nil, err
+		}
+		return &v, nil
+	case "tool_search_call":
+		var v ResponsesInputToolSearchCall
+		if err := json.Unmarshal(data, &v); err != nil {
+			return nil, err
+		}
+		return &v, nil
+	case "tool_search_output":
+		var v ResponsesInputToolSearchOutput
+		if err := json.Unmarshal(data, &v); err != nil {
+			return nil, err
+		}
+		return &v, nil
 	case "reasoning":
 		var v ResponsesInputReasoning
 		if err := json.Unmarshal(data, &v); err != nil {
@@ -276,6 +303,7 @@ type ResponsesInputFunctionCall struct {
 	Type      string `json:"type"` // "function_call"
 	CallID    string `json:"call_id,omitempty"`
 	Name      string `json:"name,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
 	Arguments string `json:"arguments,omitempty"`
 }
 
@@ -284,6 +312,84 @@ func (i *ResponsesInputFunctionCall) ExtractText() string {
 		return ""
 	}
 	return i.Arguments
+}
+
+// ResponsesInputCustomToolCall is a custom_tool_call input item. Input is an
+// opaque freeform string, not JSON function arguments.
+type ResponsesInputCustomToolCall struct {
+	Type   string `json:"type"` // "custom_tool_call"
+	CallID string `json:"call_id,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Input  string `json:"input"`
+}
+
+func (i *ResponsesInputCustomToolCall) ExtractText() string {
+	if i == nil {
+		return ""
+	}
+	return i.Input
+}
+
+// ResponsesInputCustomToolCallOutput is a custom_tool_call_output input item.
+type ResponsesInputCustomToolCallOutput struct {
+	Type   string                           `json:"type"` // "custom_tool_call_output"
+	CallID string                           `json:"call_id,omitempty"`
+	Output ResponsesFunctionCallOutputValue `json:"output,omitempty"`
+}
+
+func (i *ResponsesInputCustomToolCallOutput) UnmarshalJSON(data []byte) error {
+	type Alias ResponsesInputCustomToolCallOutput
+	aux := struct {
+		Output responsesFunctionCallOutputField `json:"output,omitempty"`
+		*Alias
+	}{
+		Alias: (*Alias)(i),
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	i.Output = aux.Output.Value
+	return nil
+}
+
+func (i *ResponsesInputCustomToolCallOutput) ExtractText() string {
+	if i == nil || i.Output == nil {
+		return ""
+	}
+	return i.Output.ExtractText()
+}
+
+// ResponsesInputToolSearchCall is a client-executed tool search call. Unlike
+// function_call arguments, Arguments is a JSON object on the Responses wire.
+type ResponsesInputToolSearchCall struct {
+	Type      string          `json:"type"` // "tool_search_call"
+	CallID    string          `json:"call_id,omitempty"`
+	Status    string          `json:"status,omitempty"`
+	Execution string          `json:"execution,omitempty"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+}
+
+func (i *ResponsesInputToolSearchCall) ExtractText() string {
+	if i == nil {
+		return ""
+	}
+	return string(i.Arguments)
+}
+
+// ResponsesInputToolSearchOutput carries a tool search result and any tools it
+// dynamically loaded. The converter preserves the whole item as tool output.
+type ResponsesInputToolSearchOutput struct {
+	Type   string          `json:"type"` // "tool_search_output"
+	CallID string          `json:"call_id,omitempty"`
+	Output json.RawMessage `json:"output,omitempty"`
+	Tools  []*ResponseTool `json:"tools,omitempty"`
+}
+
+func (i *ResponsesInputToolSearchOutput) ExtractText() string {
+	if i == nil {
+		return ""
+	}
+	return string(i.Output)
 }
 
 // ResponsesInputFunctionCallOutput is a function_call_output input item.

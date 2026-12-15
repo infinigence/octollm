@@ -191,6 +191,10 @@ func TestChatCompletionRequest_ParseJLexer(t *testing.T) {
 			JSON: `{"model":"gpt-4","messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","index":0,"type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"NYC\"}"}}]}]}`,
 		},
 		{
+			Name: "message with custom tool_calls",
+			JSON: `{"model":"gpt-4","messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","index":0,"type":"custom","custom":{"name":"apply_patch","input":"*** Begin Patch\n*** End Patch"}}]}]}`,
+		},
+		{
 			Name: "message with null tool_calls",
 			JSON: `{"model":"gpt-4","messages":[{"role":"assistant","content":null,"tool_calls":null}]}`,
 		},

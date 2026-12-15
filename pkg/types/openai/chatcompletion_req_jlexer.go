@@ -3,7 +3,7 @@
 // This file contains jlexer streaming parsers for the structs defined in:
 //   pkg/types/openai/chatcompletion_req.go
 //
-// Source file SHA-256: 8a8cca217de42c758ef067ea9e77aaf1b1afbf3ea336e1358498b055330081cf
+// Source file SHA-256: 292700c3b08b8ac67c8b1bd6d6df2fcc8fba3bbc5e01d624e58882bca57fb7ff
 //
 // Generation guide: pkg/types/JLEXER_PARSER_GUIDE.md
 // Polymorphic field patterns: pkg/types/UNION_TYPES.md
@@ -812,6 +812,14 @@ func (tc *MessageToolCall) ParseJLexer(in *jlexer.Lexer) {
 				tc.Function = &ToolCallFunction{}
 				tc.Function.ParseJLexer(in)
 			}
+		case "custom":
+			if in.IsNull() {
+				in.Skip()
+				tc.Custom = nil
+			} else {
+				tc.Custom = &ToolCallCustom{}
+				tc.Custom.ParseJLexer(in)
+			}
 		default:
 			in.SkipRecursive()
 		}
@@ -850,6 +858,45 @@ func (f *ToolCallFunction) ParseJLexer(in *jlexer.Lexer) {
 				f.Arguments = ""
 			} else {
 				f.Arguments = in.String()
+			}
+		default:
+			in.SkipRecursive()
+		}
+		in.WantComma()
+	}
+	in.Delim('}')
+	if isTopLevel {
+		in.Consumed()
+	}
+}
+
+func (c *ToolCallCustom) ParseJLexer(in *jlexer.Lexer) {
+	isTopLevel := in.IsStart()
+	if in.IsNull() {
+		if isTopLevel {
+			in.Consumed()
+		}
+		in.Skip()
+		return
+	}
+	in.Delim('{')
+	for !in.IsDelim('}') {
+		key := in.UnsafeFieldName(false)
+		in.WantColon()
+		switch key {
+		case "name":
+			if in.IsNull() {
+				in.Skip()
+				c.Name = ""
+			} else {
+				c.Name = in.String()
+			}
+		case "input":
+			if in.IsNull() {
+				in.Skip()
+				c.Input = ""
+			} else {
+				c.Input = in.String()
 			}
 		default:
 			in.SkipRecursive()
