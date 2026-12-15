@@ -814,18 +814,18 @@ func TestResponsesRequest_String(t *testing.T) {
 					{"type": "function_call", "call_id": "call_1", "name": "get_weather", "arguments": "{\"city\":\"SF\"}"},
 					{"type": "function_call_output", "call_id": "call_1", "output": "sunny"},
 					{"type": "function_call_output", "call_id": "call_2", "output": [{"type": "input_text", "text": "rainy"}]},
-					{"type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": "think"}], "encrypted_content": "abcd"},
+					{"type": "reasoning", "id": "rs_1", "content": [{"type": "reasoning_text", "text": "raw think"}], "summary": [{"type": "summary_text", "text": "think"}], "encrypted_content": "abcd"},
 					{"type": "web_search_call", "id": "ws_1"}
 				]
 			}`,
-			// arguments = 13, "sunny" = 5, "rainy" = 5, "think" = 5, "abcd" = 4
+			// arguments = 13, "sunny" = 5, "rainy" = 5, "raw think" = 9, "think" = 5, "abcd" = 4
 			expected: `(ResponsesRequest) {
   Model: "gpt-5"
   Input: len(5)
     {type=function_call, call_id=call_1, name=get_weather, args_len=13}
     {type=function_call_output, call_id=call_1, output=string(len=5)}
     {type=function_call_output, call_id=call_2, output=[input_text(len=5), ]}
-    {type=reasoning, id=rs_1, summary=[summary_text(len=5), ], encrypted_len=4}
+    {type=reasoning, id=rs_1, content=[reasoning_text(len=9), ], summary=[summary_text(len=5), ], encrypted_len=4}
     {type=raw, len=41}
 }`,
 		},

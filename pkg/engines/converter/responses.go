@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/infinigence/octollm/pkg/octollm"
 	"github.com/infinigence/octollm/pkg/types/openai"
@@ -64,11 +65,6 @@ func (e *ChatCompletionToResponses) Process(req *octollm.Request) (*octollm.Resp
 }
 
 // convertRequestBody flattens a Responses request into a Chat Completions request.
-//
-// The message-flattening rules here are replayed by replayResponsesMessages in
-// pkg/engines/rule-engine/feature_responses.go so that features computed before conversion
-// (a cache-aware shard key, say) match the ones a downstream service computes from the
-// converted body. KEEP THE TWO IN SYNC: nothing checks it automatically.
 func (e *ChatCompletionToResponses) convertRequestBody(ctx context.Context, srcBody *octollm.UnifiedBody) (*octollm.UnifiedBody, error) {
 	parsed, err := srcBody.Parsed()
 	if err != nil {
@@ -115,8 +111,29 @@ func (e *ChatCompletionToResponses) convertRequestBody(ctx context.Context, srcB
 		})
 	}
 
-	// Input -> messages
+	// Input -> messages. Responses replays one assistant turn as separate
+	// reasoning, message and function_call items; Chat Completions carries all of
+	// them on one assistant message.
 	toolCallIndex := 0
+	var assistant *openai.Message
+	var reasoning strings.Builder
+	ensureAssistant := func() *openai.Message {
+		if assistant == nil {
+			assistant = &openai.Message{Role: "assistant"}
+		}
+		return assistant
+	}
+	flushAssistant := func() {
+		if assistant != nil {
+			if reasoning.Len() > 0 {
+				assistant.ReasoningContent = openai.MessageContentString(reasoning.String())
+			}
+			messages = append(messages, assistant)
+		}
+		assistant = nil
+		reasoning.Reset()
+	}
+
 	switch input := src.Input.(type) {
 	case openai.ResponsesInputString:
 		messages = append(messages, &openai.Message{
@@ -127,8 +144,22 @@ func (e *ChatCompletionToResponses) convertRequestBody(ctx context.Context, srcB
 		for _, item := range input {
 			switch it := item.(type) {
 			case *openai.ResponsesInputMessage:
+				if it.Role == "assistant" {
+					msg := convertResponsesInputMessage(it)
+					if msg != nil {
+						current := ensureAssistant()
+						current.Content = mergeChatMessageContent(current.Content, msg.Content)
+					}
+					continue
+				}
+				flushAssistant()
 				if msg := convertResponsesInputMessage(it); msg != nil {
 					messages = append(messages, msg)
+				}
+			case *openai.ResponsesInputReasoning:
+				if text := responsesReasoningReplayText(it); text != "" {
+					ensureAssistant()
+					reasoning.WriteString(text)
 				}
 			case *openai.ResponsesInputFunctionCall:
 				toolCall := &openai.MessageToolCall{
@@ -141,26 +172,23 @@ func (e *ChatCompletionToResponses) convertRequestBody(ctx context.Context, srcB
 					},
 				}
 				toolCallIndex++
-				if last := lastAssistantToolCallMessage(messages); last != nil {
-					last.ToolCalls = append(last.ToolCalls, toolCall)
-				} else {
-					messages = append(messages, &openai.Message{
-						Role:      "assistant",
-						ToolCalls: []*openai.MessageToolCall{toolCall},
-					})
-				}
+				current := ensureAssistant()
+				current.ToolCalls = append(current.ToolCalls, toolCall)
 			case *openai.ResponsesInputFunctionCallOutput:
+				flushAssistant()
 				messages = append(messages, &openai.Message{
 					Role:       "tool",
 					ToolCallID: it.CallID,
 					Content:    openai.MessageContentString(it.Output.ExtractText()),
 				})
-				// reasoning and unknown items are not mapped: a reasoning item only
-				// appears when replaying a prior turn and has no chat-completions
-				// equivalent that round-trips cleanly.
+			default:
+				// Unknown items remain unmapped, but still delimit a run of
+				// consecutive assistant output items.
+				flushAssistant()
 			}
 		}
 	}
+	flushAssistant()
 	dst.Messages = messages
 
 	// Tools
@@ -260,18 +288,51 @@ func convertResponsesInputMessage(src *openai.ResponsesInputMessage) *openai.Mes
 	return msg
 }
 
-func lastAssistantToolCallMessage(messages []*openai.Message) *openai.Message {
-	if len(messages) == 0 {
-		return nil
+func responsesReasoningReplayText(src *openai.ResponsesInputReasoning) string {
+	if src == nil {
+		return ""
 	}
-	last := messages[len(messages)-1]
-	if last == nil || last.Role != "assistant" || len(last.ToolCalls) == 0 {
-		return nil
+
+	var text strings.Builder
+	for _, part := range src.Content {
+		if part != nil && part.Type == "reasoning_text" {
+			text.WriteString(part.Text)
+		}
 	}
-	if last.Content != nil && last.Content.ExtractText() != "" {
-		return nil
+	if text.Len() > 0 {
+		return text.String()
 	}
-	return last
+
+	// Summary is only a fallback for items without raw reasoning text. Replaying
+	// both would duplicate the same thinking in the next Chat Completions turn.
+	for _, part := range src.Summary {
+		if part != nil && part.Type == "summary_text" {
+			text.WriteString(part.Text)
+		}
+	}
+	return text.String()
+}
+
+func mergeChatMessageContent(current, incoming openai.MessageContent) openai.MessageContent {
+	if current == nil {
+		return incoming
+	}
+	if incoming == nil {
+		return current
+	}
+
+	parts := make([]*openai.MessageContentItem, 0)
+	appendParts := func(content openai.MessageContent) {
+		switch content := content.(type) {
+		case openai.MessageContentString:
+			parts = append(parts, &openai.MessageContentItem{Type: "text", Text: string(content)})
+		case openai.MessageContentArray:
+			parts = append(parts, content...)
+		}
+	}
+	appendParts(current)
+	appendParts(incoming)
+	return openai.MessageContentArray(parts)
 }
 
 func convertResponsesToolChoice(tc openai.ResponsesToolChoiceValue) openai.ToolChoiceValue {

@@ -543,6 +543,15 @@ func responsesInputItemString(item ResponsesInputItem) string {
 		w.WriteString("}")
 	case *ResponsesInputReasoning:
 		fmt.Fprintf(w, "{type=reasoning, id=%s", v.ID)
+		if len(v.Content) > 0 {
+			w.WriteString(", content=[")
+			for _, part := range v.Content {
+				if part != nil {
+					fmt.Fprintf(w, "%s(len=%d), ", part.Type, len(part.Text))
+				}
+			}
+			w.WriteString("]")
+		}
 		writeReasoningFields(w, v.Summary, v.EncryptedContent)
 		w.WriteString("}")
 	case *ResponsesInputRawItem:
