@@ -390,12 +390,10 @@ func (e *ChatCompletionToResponses) convertNonStreamResponseBody(ctx context.Con
 	// Usage
 	dst.Usage = convertResponsesUsage(chatResp.Usage)
 
+	finishReason := ""
 	if len(chatResp.Choices) > 0 {
 		choice := chatResp.Choices[0]
-		if choice.FinishReason == "length" {
-			dst.Status = "incomplete"
-			dst.IncompleteDetails = &openai.ResponsesIncompleteDetails{Reason: "max_output_tokens"}
-		}
+		finishReason = choice.FinishReason
 
 		msg := choice.Message
 		if msg != nil {
@@ -453,8 +451,68 @@ func (e *ChatCompletionToResponses) convertNonStreamResponseBody(ctx context.Con
 			}
 		}
 	}
+	finalizeResponsesResponse(dst, finishReason)
 
 	return octollm.NewBodyFromParsed(dst, &octollm.JSONParser[openai.ResponsesResponse]{}), nil
+}
+
+// finalizeResponsesResponse applies the terminal semantics shared by streaming
+// and non-streaming conversion and returns the terminal stream event type.
+func finalizeResponsesResponse(dst *openai.ResponsesResponse, finishReason string) string {
+	dst.Status = "completed"
+
+	switch finishReason {
+	case "length", "content_filter":
+		dst.Status = "incomplete"
+		reason := "max_output_tokens"
+		if finishReason == "content_filter" {
+			reason = "content_filter"
+		}
+		dst.IncompleteDetails = &openai.ResponsesIncompleteDetails{Reason: reason}
+
+		// Only the item being closed at the terminal boundary is incomplete.
+		// Items closed earlier completed normally and must retain their status.
+		if n := len(dst.Output); n > 0 && dst.Output[n-1] != nil && dst.Output[n-1].Status != "completed" {
+			dst.Output[n-1].Status = "incomplete"
+		}
+	case "stop":
+		if responsesOutputIsReasoningOnly(dst.Output) {
+			dst.Status = "failed"
+			dst.Error = &openai.ResponsesError{
+				Code:    "no_output",
+				Message: "model produced reasoning but no output text or executable tool call",
+			}
+		}
+	}
+
+	return "response." + dst.Status
+}
+
+// responsesOutputIsReasoningOnly reports whether reasoning is present without
+// actionable output. Raw reasoning text is not user-visible output; only a
+// non-empty output_text part or a named function call makes the turn actionable.
+func responsesOutputIsReasoningOnly(output []*openai.ResponsesOutputItem) bool {
+	hasReasoning := false
+	for _, item := range output {
+		if item == nil {
+			continue
+		}
+		switch item.Type {
+		case "reasoning":
+			hasReasoning = true
+		case "message":
+			for _, part := range item.Content {
+				if part != nil && part.Type == "output_text" && part.Text != "" {
+					return false
+				}
+			}
+		case "function_call":
+			if item.Name != "" {
+				return false
+			}
+		}
+	}
+	return hasReasoning
 }
 
 // convertResponsesUsage maps Chat Completions usage onto the Responses API usage
@@ -535,17 +593,17 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 		var pendingFinishReason string
 		var pendingUsage *openai.Usage
 
-		// finalOutput accumulates completed items for the response.completed snapshot.
+		// finalOutput accumulates closed items for the terminal response snapshot.
 		var finalOutput []*openai.ResponsesOutputItem
 
-		closeCurrent := func() {
+		closeCurrent := func(status string) {
 			switch currentKind {
 			case kindText:
 				textItem := &openai.ResponsesOutputItem{
 					ID:     fmt.Sprintf("msg_%d", outputIndex),
 					Type:   "message",
 					Role:   "assistant",
-					Status: "completed",
+					Status: status,
 					Content: []*openai.ResponsesOutputContentItem{
 						{Type: "output_text", Text: textBuffer},
 					},
@@ -566,7 +624,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 				reasoningItem := &openai.ResponsesOutputItem{
 					ID:      itemID,
 					Type:    "reasoning",
-					Status:  "completed",
+					Status:  status,
 					Content: []*openai.ResponsesOutputContentItem{{Type: "reasoning_text", Text: reasoningBuffer}},
 					Summary: make([]*openai.ResponsesReasoningSummaryPart, 0),
 				}
@@ -595,6 +653,9 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 						Name:      ts.name,
 						Arguments: arguments,
 					}
+					if status != "completed" {
+						toolItem.Status = status
+					}
 					_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
 						Type: "response.function_call_arguments.done", ItemID: ts.itemID, OutputIdx: intPtr(ts.outputIndex), Arguments: arguments,
 					})
@@ -620,28 +681,25 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 				}
 
 				// [DONE]
-				closeCurrent()
-
-				status := "completed"
-				if pendingFinishReason == "length" {
-					status = "incomplete"
+				itemStatus := "completed"
+				if pendingFinishReason == "length" || pendingFinishReason == "content_filter" {
+					itemStatus = "incomplete"
 				}
-				completedResp := &openai.ResponsesResponse{
+				closeCurrent(itemStatus)
+
+				finalResp := &openai.ResponsesResponse{
 					Id:      msgID,
 					Object:  "response",
 					Created: created,
-					Status:  status,
 					Model:   model,
 					Output:  finalOutput,
 					Usage:   convertResponsesUsage(pendingUsage),
 				}
-				if status == "incomplete" {
-					completedResp.IncompleteDetails = &openai.ResponsesIncompleteDetails{Reason: "max_output_tokens"}
-				}
+				eventType := finalizeResponsesResponse(finalResp, pendingFinishReason)
 				if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
-					Type: "response.completed", Response: completedResp,
+					Type: eventType, Response: finalResp,
 				}); err != nil {
-					slog.ErrorContext(ctx, fmt.Sprintf("failed to send response.completed event: %v", err))
+					slog.ErrorContext(ctx, fmt.Sprintf("failed to send %s event: %v", eventType, err))
 				}
 				break
 			}
@@ -699,7 +757,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 			// Reasoning delta -> reasoning item + raw reasoning_text content.
 			if reasoningContent != "" {
 				if currentKind != kindReasoning {
-					closeCurrent()
+					closeCurrent("completed")
 					outputIndex++
 					itemID := fmt.Sprintf("rs_%d", outputIndex)
 					if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
@@ -733,7 +791,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 			// Text delta -> message item + content part + output_text delta.
 			if deltaContent != "" {
 				if currentKind != kindText {
-					closeCurrent()
+					closeCurrent("completed")
 					outputIndex++
 					itemID := fmt.Sprintf("msg_%d", outputIndex)
 					if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
@@ -768,7 +826,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 				idx := tc.Index
 				needNew := currentKind != kindTool || currentToolIndex != idx
 				if needNew {
-					closeCurrent()
+					closeCurrent("completed")
 					outputIndex++
 					ts := tools[idx]
 					if ts == nil {
