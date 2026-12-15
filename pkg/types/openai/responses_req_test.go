@@ -112,10 +112,22 @@ func TestResponsesRequest_Marshal_UnmarshalJSON(t *testing.T) {
 		},
 		{
 			Name: "ToolChoiceObject",
-			JSON: `{"model":"gpt-5.4","tool_choice":{"type":"function","name":"get_weather"}}`,
+			JSON: `{"model":"gpt-5.4","tool_choice":{"type":"function","name":"close_agent","namespace":"multi_agent_v1"}}`,
 			Object: ResponsesRequest{
 				Model:      "gpt-5.4",
-				ToolChoice: ResponsesToolChoiceObject{Type: "function", Name: "get_weather"},
+				ToolChoice: ResponsesToolChoiceObject{Type: "function", Name: "close_agent", Namespace: "multi_agent_v1"},
+			},
+		},
+		{
+			Name: "NamespaceCustomAndToolSearchTools",
+			JSON: `{"model":"gpt-5.4","tools":[{"type":"namespace","name":"multi_agent_v1","tools":[{"type":"function","name":"close_agent","parameters":{"type":"object"}}]},{"type":"custom","name":"apply_patch","description":"Apply a patch","format":{"type":"grammar","syntax":"lark"}},{"type":"tool_search","execution":"client"}]}`,
+			Object: ResponsesRequest{
+				Model: "gpt-5.4",
+				Tools: []*ResponseTool{
+					{Type: "namespace", Name: "multi_agent_v1", Tools: []*ResponseTool{{Type: "function", Name: "close_agent", Parameters: json.RawMessage(`{"type":"object"}`)}}},
+					{Type: "custom", Name: "apply_patch", Description: "Apply a patch", Format: json.RawMessage(`{"type":"grammar","syntax":"lark"}`)},
+					{Type: "tool_search", Execution: "client"},
+				},
 			},
 		},
 		{
@@ -303,6 +315,31 @@ func TestResponsesInputItem_Marshal_UnmarshalJSON(t *testing.T) {
 			Name:   "FunctionCallOutput",
 			JSON:   `{"type":"function_call_output","call_id":"call_1","output":"Sunny"}`,
 			Object: &ResponsesInputFunctionCallOutput{Type: "function_call_output", CallID: "call_1", Output: ResponsesFunctionCallOutputString("Sunny")},
+		},
+		{
+			Name:   "NamespacedFunctionCall",
+			JSON:   `{"type":"function_call","call_id":"call_1","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"}`,
+			Object: &ResponsesInputFunctionCall{Type: "function_call", CallID: "call_1", Name: "close_agent", Namespace: "multi_agent_v1", Arguments: "{}"},
+		},
+		{
+			Name:   "CustomToolCall",
+			JSON:   `{"type":"custom_tool_call","call_id":"call_2","name":"apply_patch","input":"*** Begin Patch\n*** End Patch"}`,
+			Object: &ResponsesInputCustomToolCall{Type: "custom_tool_call", CallID: "call_2", Name: "apply_patch", Input: "*** Begin Patch\n*** End Patch"},
+		},
+		{
+			Name:   "CustomToolCallOutput",
+			JSON:   `{"type":"custom_tool_call_output","call_id":"call_2","output":"ok"}`,
+			Object: &ResponsesInputCustomToolCallOutput{Type: "custom_tool_call_output", CallID: "call_2", Output: ResponsesFunctionCallOutputString("ok")},
+		},
+		{
+			Name:   "ToolSearchCall",
+			JSON:   `{"type":"tool_search_call","call_id":"call_3","status":"completed","execution":"client","arguments":{"query":"shell","limit":3}}`,
+			Object: &ResponsesInputToolSearchCall{Type: "tool_search_call", CallID: "call_3", Status: "completed", Execution: "client", Arguments: json.RawMessage(`{"query":"shell","limit":3}`)},
+		},
+		{
+			Name:   "ToolSearchOutput",
+			JSON:   `{"type":"tool_search_output","call_id":"call_3","output":[],"tools":[{"type":"function","name":"exec_command"}]}`,
+			Object: &ResponsesInputToolSearchOutput{Type: "tool_search_output", CallID: "call_3", Output: json.RawMessage(`[]`), Tools: []*ResponseTool{{Type: "function", Name: "exec_command"}}},
 		},
 		{
 			Name: "Reasoning",
@@ -695,6 +732,27 @@ func TestResponsesResponse_Marshal_UnmarshalJSON(t *testing.T) {
 				},
 			},
 		},
+		{
+			Name: "ToolVariants",
+			JSON: `{
+				"id":"r4","status":"completed","model":"m",
+				"output":[
+					{"id":"fc_1","type":"function_call","call_id":"call_1","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"},
+					{"id":"ctc_2","type":"custom_tool_call","call_id":"call_2","name":"apply_patch","input":"patch"},
+					{"id":"tsc_3","type":"tool_search_call","call_id":"call_3","execution":"client","arguments":{"query":"shell"}}
+				]
+			}`,
+			Object: ResponsesResponse{
+				Id:     "r4",
+				Status: "completed",
+				Model:  "m",
+				Output: []*ResponsesOutputItem{
+					{ID: "fc_1", Type: "function_call", CallID: "call_1", Name: "close_agent", Namespace: "multi_agent_v1", Arguments: "{}"},
+					{ID: "ctc_2", Type: "custom_tool_call", CallID: "call_2", Name: "apply_patch", Input: "patch"},
+					{ID: "tsc_3", Type: "tool_search_call", CallID: "call_3", Execution: "client", ToolSearchArguments: json.RawMessage(`{"query":"shell"}`)},
+				},
+			},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -738,6 +796,16 @@ func TestResponsesOutputItem_MarshalJSON(t *testing.T) {
 			JSON:   `{"id":"fc_0","type":"function_call","call_id":"call_1","name":"ping","arguments":"{}"}`,
 			Object: ResponsesOutputItem{ID: "fc_0", Type: "function_call", CallID: "call_1", Name: "ping", Arguments: "{}"},
 		},
+		{
+			Name:   "CustomToolCallAddedKeepsEmptyInput",
+			JSON:   `{"id":"ctc_0","type":"custom_tool_call","status":"in_progress","call_id":"call_1","name":"apply_patch","input":""}`,
+			Object: ResponsesOutputItem{ID: "ctc_0", Type: "custom_tool_call", Status: "in_progress", CallID: "call_1", Name: "apply_patch"},
+		},
+		{
+			Name:   "ToolSearchCallUsesObjectArguments",
+			JSON:   `{"id":"tsc_0","type":"tool_search_call","call_id":"call_1","execution":"client","arguments":{"query":"shell"}}`,
+			Object: ResponsesOutputItem{ID: "tsc_0", Type: "tool_search_call", CallID: "call_1", Execution: "client", ToolSearchArguments: json.RawMessage(`{"query":"shell"}`)},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -777,6 +845,16 @@ func TestResponseStreamChunk_Marshal_UnmarshalJSON(t *testing.T) {
 				ItemID:    "fc_1",
 				OutputIdx: intPtr(1),
 				Delta:     `{"city":"Tokyo"}`,
+			},
+		},
+		{
+			Name: "CustomToolCallInputDone",
+			JSON: `{"type":"response.custom_tool_call_input.done","item_id":"ctc_1","output_index":1,"input":"patch"}`,
+			Object: ResponseStreamChunk{
+				Type:      "response.custom_tool_call_input.done",
+				ItemID:    "ctc_1",
+				OutputIdx: intPtr(1),
+				Input:     "patch",
 			},
 		},
 	}

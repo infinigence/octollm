@@ -109,6 +109,20 @@ func TestResponsesMerger_ToolCallWithoutOutputItemDone(t *testing.T) {
 	}, `{"id":"c5","object":"response","status":"completed","model":"gpt-4o","output":[{"id":"fc_0","type":"function_call","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"}]}`)
 }
 
+func TestResponsesMerger_ToolVariantsWithoutOutputItemDone(t *testing.T) {
+	runResponsesMerge(t, []string{
+		`{"type":"response.created","response":{"id":"tools_merge","object":"response","status":"in_progress","model":"gpt-5.4"}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_0","type":"function_call","call_id":"call_close","name":"close_agent","namespace":"multi_agent_v1"}}`,
+		`{"type":"response.function_call_arguments.delta","item_id":"fc_0","output_index":0,"delta":"{}"}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"id":"ctc_1","type":"custom_tool_call","call_id":"call_custom","name":"apply_patch","input":""}}`,
+		`{"type":"response.custom_tool_call_input.delta","item_id":"ctc_1","output_index":1,"delta":"patch "}`,
+		`{"type":"response.custom_tool_call_input.delta","item_id":"ctc_1","output_index":1,"delta":"input"}`,
+		`{"type":"response.output_item.added","output_index":2,"item":{"id":"tsc_2","type":"tool_search_call","call_id":"call_search","execution":"client","arguments":{}}}`,
+		`{"type":"response.function_call_arguments.delta","item_id":"tsc_2","output_index":2,"delta":"{\"query\":\"shell\"}"}`,
+		`{"type":"response.completed","response":{"id":"tools_merge","object":"response","status":"completed","model":"gpt-5.4"}}`,
+	}, `{"id":"tools_merge","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"fc_0","type":"function_call","call_id":"call_close","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"},{"id":"ctc_1","type":"custom_tool_call","call_id":"call_custom","name":"apply_patch","input":"patch input"},{"id":"tsc_2","type":"tool_search_call","call_id":"call_search","execution":"client","arguments":{"query":"shell"}}]}`)
+}
+
 // Gateways that skip the deltas and only deliver the whole value on the done
 // event must merge to the same result.
 func TestResponsesMerger_DoneEventsWithoutDeltas(t *testing.T) {

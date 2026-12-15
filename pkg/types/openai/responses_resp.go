@@ -41,10 +41,17 @@ type ResponsesOutputItem struct {
 	Status  string                        `json:"status,omitempty"`
 	Content []*ResponsesOutputContentItem `json:"content,omitempty"`
 
-	// function_call item fields.
+	// function_call, custom_tool_call and tool_search_call item fields.
 	CallID    string `json:"call_id,omitempty"`
 	Name      string `json:"name,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
 	Arguments string `json:"arguments,omitempty"`
+	Input     string `json:"input,omitempty"`
+	Execution string `json:"execution,omitempty"`
+
+	// ToolSearchArguments is the object-valued arguments of a tool_search_call.
+	// Function calls continue to use the string-valued Arguments field above.
+	ToolSearchArguments json.RawMessage `json:"-"`
 
 	// reasoning item fields.
 	Summary          []*ResponsesReasoningSummaryPart `json:"summary,omitempty"`
@@ -84,9 +91,44 @@ func (i ResponsesOutputItem) MarshalJSON() ([]byte, error) {
 			Content []*ResponsesOutputContentItem    `json:"content"`
 			Summary []*ResponsesReasoningSummaryPart `json:"summary"`
 		}{Alias: (*Alias)(&i), Content: i.Content, Summary: i.Summary})
+	case "custom_tool_call":
+		return json.Marshal(struct {
+			*Alias
+			Input string `json:"input"`
+		}{Alias: (*Alias)(&i), Input: i.Input})
+	case "tool_search_call":
+		arguments := i.ToolSearchArguments
+		if len(arguments) == 0 {
+			arguments = json.RawMessage("{}")
+		}
+		return json.Marshal(struct {
+			*Alias
+			Arguments json.RawMessage `json:"arguments"`
+		}{Alias: (*Alias)(&i), Arguments: arguments})
 	default:
 		return json.Marshal((*Alias)(&i))
 	}
+}
+
+// UnmarshalJSON handles function_call's string arguments and tool_search_call's
+// object arguments without weakening either wire type into an interface{}.
+func (i *ResponsesOutputItem) UnmarshalJSON(data []byte) error {
+	type Alias ResponsesOutputItem
+	aux := struct {
+		Arguments json.RawMessage `json:"arguments"`
+		*Alias
+	}{Alias: (*Alias)(i)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if len(aux.Arguments) == 0 || string(aux.Arguments) == "null" {
+		return nil
+	}
+	if i.Type == "tool_search_call" {
+		i.ToolSearchArguments = aux.Arguments
+		return nil
+	}
+	return json.Unmarshal(aux.Arguments, &i.Arguments)
 }
 
 func (i *ResponsesOutputItem) ExtractText() string {
@@ -209,6 +251,8 @@ type ResponseStreamChunk struct {
 	Name       string `json:"name,omitempty"`
 	// response.function_call_arguments.done
 	Arguments string `json:"arguments,omitempty"`
+	// response.custom_tool_call_input.done
+	Input string `json:"input,omitempty"`
 
 	// Error carries the raw top-level error object of an in-stream error
 	// event (see ChatCompletionStreamChunk.Error). Lifecycle snapshot errors

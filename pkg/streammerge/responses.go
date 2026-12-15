@@ -1,6 +1,7 @@
 package streammerge
 
 import (
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -44,11 +45,13 @@ type responsesItemAcc struct {
 	// authoritative and the accumulated fields below are ignored.
 	final *openai.ResponsesOutputItem
 
-	id     string
-	typ    string
-	role   string
-	callID string
-	name   string
+	id        string
+	typ       string
+	role      string
+	callID    string
+	name      string
+	namespace string
+	execution string
 
 	text         strings.Builder
 	sawText      bool
@@ -56,6 +59,8 @@ type responsesItemAcc struct {
 	sawRefusal   bool
 	args         strings.Builder
 	sawArgs      bool
+	input        strings.Builder
+	sawInput     bool
 	reasoning    strings.Builder
 	sawReasoning bool
 	summary      strings.Builder
@@ -99,6 +104,8 @@ func (m *responsesMerger) Merge(chunk *octollm.StreamChunk) error {
 		acc.role = firstNonEmpty(event.Item.Role, acc.role)
 		acc.callID = firstNonEmpty(event.Item.CallID, acc.callID)
 		acc.name = firstNonEmpty(event.Item.Name, acc.name)
+		acc.namespace = firstNonEmpty(event.Item.Namespace, acc.namespace)
+		acc.execution = firstNonEmpty(event.Item.Execution, acc.execution)
 		if event.Item.ID != "" {
 			m.indexByItemID[event.Item.ID] = acc.index
 		}
@@ -163,6 +170,18 @@ func (m *responsesMerger) Merge(chunk *octollm.StreamChunk) error {
 			acc.args.WriteString(event.Arguments)
 		}
 		acc.sawArgs = true
+
+	case "response.custom_tool_call_input.delta":
+		acc := m.accFor(event)
+		acc.input.WriteString(event.Delta)
+		acc.sawInput = true
+
+	case "response.custom_tool_call_input.done":
+		acc := m.accFor(event)
+		if acc.input.Len() == 0 && event.Input != "" {
+			acc.input.WriteString(event.Input)
+		}
+		acc.sawInput = true
 
 	case "response.reasoning_text.delta":
 		acc := m.accFor(event)
@@ -360,13 +379,25 @@ func (a *responsesItemAcc) build() *openai.ResponsesOutputItem {
 	}
 
 	item := &openai.ResponsesOutputItem{
-		ID:     a.id,
-		Type:   a.typ,
-		Role:   a.role,
-		CallID: a.callID,
-		Name:   a.name,
+		ID:        a.id,
+		Type:      a.typ,
+		Role:      a.role,
+		CallID:    a.callID,
+		Name:      a.name,
+		Namespace: a.namespace,
+		Execution: a.execution,
 	}
 	switch {
+	case a.sawInput || a.typ == "custom_tool_call":
+		item.Input = a.input.String()
+	case a.typ == "tool_search_call":
+		arguments := json.RawMessage(a.args.String())
+		var object map[string]any
+		if len(arguments) > 0 && json.Unmarshal(arguments, &object) == nil && object != nil {
+			item.ToolSearchArguments = arguments
+		} else {
+			item.ToolSearchArguments = json.RawMessage("{}")
+		}
 	case a.sawArgs || a.typ == "function_call":
 		item.Arguments = a.args.String()
 	case a.sawReasoning || a.sawSummary || a.typ == "reasoning":
