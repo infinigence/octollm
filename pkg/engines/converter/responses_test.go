@@ -118,6 +118,125 @@ func TestChatCompletionToResponses_convertRequestBody_ReplayedOutput(t *testing.
 	testChatCompletionToResponses_convertRequestBody(t, responsesReqJSON, expectedChatReqJSON)
 }
 
+func TestChatCompletionToResponses_convertRequestBody_ReplayedAssistantTurns(t *testing.T) {
+	testCases := []struct {
+		name                string
+		responsesReqJSON    string
+		expectedChatReqJSON string
+	}{
+		{
+			name: "RawReasoningWithTextAndParallelToolCalls",
+			responsesReqJSON: `{
+				"model": "gpt-5",
+				"input": [
+					{"role": "user", "content": [{"type": "input_text", "text": "Check the weather"}]},
+					{"type": "reasoning", "content": [{"type": "reasoning_text", "text": "raw thinking"}], "summary": [{"type": "summary_text", "text": "must not be replayed"}]},
+					{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Let me check."}]},
+					{"type": "function_call", "call_id": "c1", "name": "get_weather", "arguments": "{\"city\":\"Tokyo\"}"},
+					{"type": "function_call", "call_id": "c2", "name": "get_weather", "arguments": "{\"city\":\"Osaka\"}"},
+					{"type": "function_call_output", "call_id": "c1", "output": "Sunny"},
+					{"type": "function_call_output", "call_id": "c2", "output": "Rainy"},
+					{"role": "user", "content": [{"type": "input_text", "text": "Thanks"}]}
+				]
+			}`,
+			expectedChatReqJSON: `{
+				"model": "gpt-5",
+				"messages": [
+					{"role": "user", "content": [{"type": "text", "text": "Check the weather"}]},
+					{"role": "assistant", "reasoning_content": "raw thinking", "content": [{"type": "text", "text": "Let me check."}], "tool_calls": [
+						{"id": "c1", "index": 0, "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Tokyo\"}"}},
+						{"id": "c2", "index": 1, "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Osaka\"}"}}
+					]},
+					{"role": "tool", "tool_call_id": "c1", "content": "Sunny"},
+					{"role": "tool", "tool_call_id": "c2", "content": "Rainy"},
+					{"role": "user", "content": [{"type": "text", "text": "Thanks"}]}
+				]
+			}`,
+		},
+		{
+			name: "SummaryFallbackAcrossReasoningItems",
+			responsesReqJSON: `{
+				"model": "gpt-5",
+				"input": [
+					{"type": "reasoning", "summary": [{"type": "summary_text", "text": "step one; "}]},
+					{"type": "reasoning", "content": [], "summary": [{"type": "summary_text", "text": "step two"}]},
+					{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done"}]}
+				]
+			}`,
+			expectedChatReqJSON: `{
+				"model": "gpt-5",
+				"messages": [
+					{"role": "assistant", "reasoning_content": "step one; step two", "content": [{"type": "text", "text": "Done"}]}
+				]
+			}`,
+		},
+		{
+			name: "ConsecutiveAssistantMessagesMergeContent",
+			responsesReqJSON: `{
+				"model": "gpt-5",
+				"input": [
+					{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Let me "}]},
+					{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "check."}]},
+					{"type": "function_call", "call_id": "c1", "name": "exec_command", "arguments": "{\"cmd\":\"ls\"}"}
+				]
+			}`,
+			expectedChatReqJSON: `{
+				"model": "gpt-5",
+				"messages": [
+					{"role": "assistant", "content": [{"type": "text", "text": "Let me "}, {"type": "text", "text": "check."}], "tool_calls": [
+						{"id": "c1", "index": 0, "type": "function", "function": {"name": "exec_command", "arguments": "{\"cmd\":\"ls\"}"}}
+					]}
+				]
+			}`,
+		},
+		{
+			name: "EmptyReasoningDoesNotCreateAssistantTurn",
+			responsesReqJSON: `{
+				"model": "gpt-5",
+				"input": [
+					{"type": "reasoning", "content": [{"type": "reasoning_text", "text": ""}], "summary": []},
+					{"role": "user", "content": [{"type": "input_text", "text": "Hello"}]}
+				]
+			}`,
+			expectedChatReqJSON: `{
+				"model": "gpt-5",
+				"messages": [
+					{"role": "user", "content": [{"type": "text", "text": "Hello"}]}
+				]
+			}`,
+		},
+		{
+			name: "UnknownItemAndToolOutputDelimitTurns",
+			responsesReqJSON: `{
+				"model": "gpt-5",
+				"input": [
+					{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Before"}]},
+					{"type": "web_search_call", "id": "ws_1"},
+					{"type": "function_call", "call_id": "c1", "name": "exec_command", "arguments": "{}"},
+					{"type": "function_call_output", "call_id": "c1", "output": "Done"},
+					{"type": "reasoning", "summary": [{"type": "summary_text", "text": "next turn"}]},
+					{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "After"}]}
+				]
+			}`,
+			expectedChatReqJSON: `{
+				"model": "gpt-5",
+				"messages": [
+					{"role": "assistant", "content": [{"type": "text", "text": "Before"}]},
+					{"role": "assistant", "tool_calls": [{"id": "c1", "index": 0, "type": "function", "function": {"name": "exec_command", "arguments": "{}"}}]},
+					{"role": "tool", "tool_call_id": "c1", "content": "Done"},
+					{"role": "assistant", "reasoning_content": "next turn", "content": [{"type": "text", "text": "After"}]}
+				]
+			}`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			testChatCompletionToResponses_convertRequestBody(t, tc.responsesReqJSON, tc.expectedChatReqJSON)
+		})
+	}
+}
+
 // TestChatCompletionToResponses_convertRequestBody_DeveloperRole covers the higher-precedence
 // instruction role: a "developer" input item folds onto "system" so that it lands in the same
 // chat role as the "instructions" field, which the converter also renders as a system message.

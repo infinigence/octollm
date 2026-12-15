@@ -306,10 +306,11 @@ func TestResponsesInputItem_Marshal_UnmarshalJSON(t *testing.T) {
 		},
 		{
 			Name: "Reasoning",
-			JSON: `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"think"}],"encrypted_content":"enc"}`,
+			JSON: `{"type":"reasoning","id":"rs_1","content":[{"type":"reasoning_text","text":"raw think"}],"summary":[{"type":"summary_text","text":"think"}],"encrypted_content":"enc"}`,
 			Object: &ResponsesInputReasoning{
 				Type:             "reasoning",
 				ID:               "rs_1",
+				Content:          []*ResponsesReasoningContentPart{{Type: "reasoning_text", Text: "raw think"}},
 				Summary:          []*ResponsesReasoningSummaryPart{{Type: "summary_text", Text: "think"}},
 				EncryptedContent: "enc",
 			},

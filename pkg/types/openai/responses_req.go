@@ -363,6 +363,7 @@ func (f *responsesFunctionCallOutputField) UnmarshalJSON(data []byte) error {
 type ResponsesInputReasoning struct {
 	Type             string                           `json:"type"` // "reasoning"
 	ID               string                           `json:"id,omitempty"`
+	Content          []*ResponsesReasoningContentPart `json:"content,omitempty"`
 	Summary          []*ResponsesReasoningSummaryPart `json:"summary,omitempty"`
 	EncryptedContent string                           `json:"encrypted_content,omitempty"`
 }
@@ -379,6 +380,12 @@ func (i *ResponsesInputReasoning) ExtractText() string {
 		text += part.Text
 	}
 	return text
+}
+
+// ResponsesReasoningContentPart is one raw reasoning content part.
+type ResponsesReasoningContentPart struct {
+	Type string `json:"type"` // "reasoning_text"
+	Text string `json:"text,omitempty"`
 }
 
 // ResponsesReasoningSummaryPart is one part of a reasoning summary.
