@@ -712,6 +712,43 @@ func TestResponsesResponse_Marshal_UnmarshalJSON(t *testing.T) {
 	}
 }
 
+func TestResponsesOutputItem_MarshalJSON(t *testing.T) {
+	testCases := []struct {
+		Name   string
+		JSON   string
+		Object ResponsesOutputItem
+	}{
+		{
+			Name:   "MessageAddedKeepsEmptyContent",
+			JSON:   `{"id":"msg_0","type":"message","role":"assistant","status":"in_progress","content":[]}`,
+			Object: ResponsesOutputItem{ID: "msg_0", Type: "message", Role: "assistant", Status: "in_progress"},
+		},
+		{
+			Name:   "ReasoningAddedKeepsEmptyContentAndSummary",
+			JSON:   `{"id":"rs_0","type":"reasoning","status":"in_progress","content":[],"summary":[]}`,
+			Object: ResponsesOutputItem{ID: "rs_0", Type: "reasoning", Status: "in_progress"},
+		},
+		{
+			Name:   "RawReasoningDone",
+			JSON:   `{"id":"rs_0","type":"reasoning","status":"completed","content":[{"type":"reasoning_text","text":"Think"}],"summary":[]}`,
+			Object: ResponsesOutputItem{ID: "rs_0", Type: "reasoning", Status: "completed", Content: []*ResponsesOutputContentItem{{Type: "reasoning_text", Text: "Think"}}},
+		},
+		{
+			Name:   "FunctionCallDoesNotGrowContentOrSummary",
+			JSON:   `{"id":"fc_0","type":"function_call","call_id":"call_1","name":"ping","arguments":"{}"}`,
+			Object: ResponsesOutputItem{ID: "fc_0", Type: "function_call", CallID: "call_1", Name: "ping", Arguments: "{}"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.Name, func(t *testing.T) {
+			data, err := json.Marshal(tc.Object)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.JSON, string(data))
+		})
+	}
+}
+
 func TestResponseStreamChunk_Marshal_UnmarshalJSON(t *testing.T) {
 	testCases := []struct {
 		Name   string

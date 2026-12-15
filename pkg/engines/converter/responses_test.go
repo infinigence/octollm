@@ -462,13 +462,13 @@ func TestChatCompletionToResponses_convertNonStreamResponseBody_ToolCall(t *test
 func TestChatCompletionToResponses_convertNonStreamResponseBody_Reasoning(t *testing.T) {
 	chatRespJSON := `{
 		"id": "c3", "object": "chat.completion", "created": 1, "model": "o3",
-		"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Answer", "reasoning_content": "Thinking..."}}],
+		"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": [{"type": "text", "text": "Answer"}], "reasoning_content": [{"type": "text", "text": "Think"}, {"type": "text", "text": "ing..."}]}}],
 		"usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13, "completion_tokens_details": {"reasoning_tokens": 2}}
 	}`
 	expectedResponsesRespJSON := `{
 		"id": "c3", "object": "response", "created_at": 1, "status": "completed", "model": "o3",
 		"output": [
-			{"id": "rs_0", "type": "reasoning", "summary": [{"type": "summary_text", "text": "Thinking..."}]},
+			{"id": "rs_0", "type": "reasoning", "content": [{"type": "reasoning_text", "text": "Thinking..."}], "summary": []},
 			{"id": "msg_1", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Answer"}]}
 		],
 		"usage": {"input_tokens": 10, "output_tokens": 3, "total_tokens": 13, "output_tokens_details": {"reasoning_tokens": 2}}
@@ -541,13 +541,13 @@ func TestChatCompletionToResponses_convertStreamResponse_SimpleText(t *testing.T
 
 	expectedResponsesChunks := []string{
 		`{"type":"response.created","response":{"id":"c1","object":"response","status":"in_progress","model":"gpt-4o","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
-		`{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_0","type":"message","role":"assistant"}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_0","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
 		`{"type":"response.content_part.added","output_index":0,"content_index":0,"part":{"type":"output_text"}}`,
 		`{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"Hello"}`,
 		`{"type":"response.output_text.done","output_index":0,"content_index":0,"text":"Hello"}`,
 		`{"type":"response.content_part.done","output_index":0,"content_index":0}`,
-		`{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_0","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}}`,
-		`{"type":"response.completed","response":{"id":"c1","object":"response","status":"completed","model":"gpt-4o","output":[{"id":"msg_0","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}],"usage":{"input_tokens":10,"output_tokens":1,"total_tokens":11}}}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_0","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Hello"}]}}`,
+		`{"type":"response.completed","response":{"id":"c1","object":"response","status":"completed","model":"gpt-4o","output":[{"id":"msg_0","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Hello"}]}],"usage":{"input_tokens":10,"output_tokens":1,"total_tokens":11}}}`,
 	}
 
 	testChatCompletionToResponses_convertStreamResponse(t, chatChunks, expectedResponsesChunks)
@@ -587,17 +587,19 @@ func TestChatCompletionToResponses_convertStreamResponse_ReasoningThenText(t *te
 
 	expectedResponsesChunks := []string{
 		`{"type":"response.created","response":{"id":"c3","object":"response","status":"in_progress","model":"o3","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
-		`{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_0","type":"reasoning"}}`,
-		`{"type":"response.reasoning_summary_text.delta","item_id":"rs_0","output_index":0,"delta":"Think"}`,
-		`{"type":"response.reasoning_summary_text.done","item_id":"rs_0","output_index":0,"text":"Think"}`,
-		`{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_0","type":"reasoning","summary":[{"type":"summary_text","text":"Think"}]}}`,
-		`{"type":"response.output_item.added","output_index":1,"item":{"id":"msg_1","type":"message","role":"assistant"}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_0","type":"reasoning","status":"in_progress","content":[],"summary":[]}}`,
+		`{"type":"response.content_part.added","item_id":"rs_0","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":""}}`,
+		`{"type":"response.reasoning_text.delta","item_id":"rs_0","output_index":0,"content_index":0,"delta":"Think"}`,
+		`{"type":"response.reasoning_text.done","item_id":"rs_0","output_index":0,"content_index":0,"text":"Think"}`,
+		`{"type":"response.content_part.done","item_id":"rs_0","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":"Think"}}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_0","type":"reasoning","status":"completed","content":[{"type":"reasoning_text","text":"Think"}],"summary":[]}}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"id":"msg_1","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
 		`{"type":"response.content_part.added","output_index":1,"content_index":0,"part":{"type":"output_text"}}`,
 		`{"type":"response.output_text.delta","output_index":1,"content_index":0,"delta":"42"}`,
 		`{"type":"response.output_text.done","output_index":1,"content_index":0,"text":"42"}`,
 		`{"type":"response.content_part.done","output_index":1,"content_index":0}`,
-		`{"type":"response.output_item.done","output_index":1,"item":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"42"}]}}`,
-		`{"type":"response.completed","response":{"id":"c3","object":"response","status":"completed","model":"o3","output":[{"id":"rs_0","type":"reasoning","summary":[{"type":"summary_text","text":"Think"}]},{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"42"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8,"output_tokens_details":{"reasoning_tokens":2}}}}`,
+		`{"type":"response.output_item.done","output_index":1,"item":{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"42"}]}}`,
+		`{"type":"response.completed","response":{"id":"c3","object":"response","status":"completed","model":"o3","output":[{"id":"rs_0","type":"reasoning","status":"completed","content":[{"type":"reasoning_text","text":"Think"}],"summary":[]},{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"42"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8,"output_tokens_details":{"reasoning_tokens":2}}}}`,
 	}
 
 	testChatCompletionToResponses_convertStreamResponse(t, chatChunks, expectedResponsesChunks)
