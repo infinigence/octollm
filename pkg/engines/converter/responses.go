@@ -707,7 +707,7 @@ func (c *responsesConversion) responsesToolCallItem(toolCall *openai.MessageTool
 			CallID:    toolCall.ID,
 			Name:      name,
 			Namespace: namespace,
-			Arguments: toolCall.Function.Arguments,
+			Arguments: &toolCall.Function.Arguments,
 		}
 	}
 }
@@ -899,6 +899,16 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 		defer src.Close()
 		defer cancel()
 
+		sequence := 0
+		send := func(chunk *openai.ResponseStreamChunk) error {
+			chunk.SequenceNumber = intPtr(sequence)
+			if err := e.sendResponsesChunk(ctx, outCh, chunk); err != nil {
+				return err
+			}
+			sequence++
+			return nil
+		}
+
 		started := false
 		msgID := ""
 		model := ""
@@ -914,7 +924,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 		currentKind := kindNone
 		outputIndex := -1 // last assigned output item index
 
-		var textBuffer string
+		var textBuffer, textItemID string
 		var reasoningBuffer string
 
 		// tool state keyed by the Chat Completions tool-call index.
@@ -941,7 +951,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 			switch currentKind {
 			case kindText:
 				textItem := &openai.ResponsesOutputItem{
-					ID:     fmt.Sprintf("msg_%d", outputIndex),
+					ID:     textItemID,
 					Type:   "message",
 					Role:   "assistant",
 					Status: status,
@@ -949,13 +959,13 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 						{Type: "output_text", Text: textBuffer},
 					},
 				}
-				_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
-					Type: "response.output_text.done", Text: textBuffer, OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0),
+				_ = send(&openai.ResponseStreamChunk{
+					Type: "response.output_text.done", ItemID: textItem.ID, Text: textBuffer, OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0),
 				})
-				_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
-					Type: "response.content_part.done", OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0),
+				_ = send(&openai.ResponseStreamChunk{
+					Type: "response.content_part.done", ItemID: textItem.ID, OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0),
 				})
-				_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+				_ = send(&openai.ResponseStreamChunk{
 					Type: "response.output_item.done", OutputIdx: intPtr(outputIndex), Item: textItem,
 				})
 				finalOutput = append(finalOutput, textItem)
@@ -969,14 +979,14 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 					Content: []*openai.ResponsesOutputContentItem{{Type: "reasoning_text", Text: reasoningBuffer}},
 					Summary: make([]*openai.ResponsesReasoningSummaryPart, 0),
 				}
-				_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+				_ = send(&openai.ResponseStreamChunk{
 					Type: "response.reasoning_text.done", Text: reasoningBuffer, ItemID: itemID, OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0),
 				})
-				_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+				_ = send(&openai.ResponseStreamChunk{
 					Type: "response.content_part.done", ItemID: itemID, OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0),
 					Part: &openai.ResponsesOutputContentItem{Type: "reasoning_text", Text: reasoningBuffer},
 				})
-				_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+				_ = send(&openai.ResponseStreamChunk{
 					Type: "response.output_item.done", OutputIdx: intPtr(outputIndex), Item: reasoningItem,
 				})
 				finalOutput = append(finalOutput, reasoningItem)
@@ -994,7 +1004,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 						toolItem.Type = "custom_tool_call"
 						toolItem.Status = status
 						toolItem.Input = ts.args
-						_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+						_ = send(&openai.ResponseStreamChunk{
 							Type: "response.custom_tool_call_input.done", ItemID: ts.itemID, OutputIdx: intPtr(ts.outputIndex), Input: ts.args,
 						})
 					case responsesToolSearch:
@@ -1008,21 +1018,22 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 							toolItem.Execution = "client"
 						}
 						toolItem.ToolSearchArguments = arguments
-						_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
-							Type: "response.function_call_arguments.done", ItemID: ts.itemID, OutputIdx: intPtr(ts.outputIndex), Arguments: string(arguments),
+						argumentsText := string(arguments)
+						_ = send(&openai.ResponseStreamChunk{
+							Type: "response.function_call_arguments.done", ItemID: ts.itemID, OutputIdx: intPtr(ts.outputIndex), Arguments: &argumentsText,
 						})
 					default:
 						toolItem.Type = "function_call"
 						// Both done events must match the deltas, including a truncated last call.
-						toolItem.Arguments = ts.args
+						toolItem.Arguments = &ts.args
 						if status != "completed" {
 							toolItem.Status = status
 						}
-						_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+						_ = send(&openai.ResponseStreamChunk{
 							Type: "response.function_call_arguments.done", ItemID: ts.itemID, OutputIdx: intPtr(ts.outputIndex), Arguments: toolItem.Arguments,
 						})
 					}
-					_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+					_ = send(&openai.ResponseStreamChunk{
 						Type: "response.output_item.done", OutputIdx: intPtr(ts.outputIndex), Item: toolItem,
 					})
 					finalOutput = append(finalOutput, toolItem)
@@ -1059,7 +1070,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 					Usage:   convertResponsesUsage(pendingUsage),
 				}
 				eventType := finalizeResponsesResponse(finalResp, pendingFinishReason)
-				if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+				if err := send(&openai.ResponseStreamChunk{
 					Type: eventType, Response: finalResp,
 				}); err != nil {
 					slog.ErrorContext(ctx, fmt.Sprintf("failed to send %s event: %v", eventType, err))
@@ -1077,19 +1088,19 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 				msgID = openaiChunk.ID
 				model = openaiChunk.Model
 				created = openaiChunk.Created
-				if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
-					Type: "response.created",
-					Response: &openai.ResponsesResponse{
-						Id:      msgID,
-						Object:  "response",
-						Created: created,
-						Status:  "in_progress",
-						Model:   model,
-						Usage:   &openai.ResponsesUsage{InputTokens: 0, OutputTokens: 0, TotalTokens: 0},
-					},
-				}); err != nil {
-					slog.ErrorContext(ctx, fmt.Sprintf("failed to send response.created event: %v", err))
-					continue
+				initial := &openai.ResponsesResponse{
+					Id:      msgID,
+					Object:  "response",
+					Created: created,
+					Status:  "in_progress",
+					Model:   model,
+					Usage:   &openai.ResponsesUsage{InputTokens: 0, OutputTokens: 0, TotalTokens: 0},
+				}
+				for _, event := range []string{"response.created", "response.in_progress"} {
+					if err := send(&openai.ResponseStreamChunk{Type: event, Response: initial}); err != nil {
+						slog.ErrorContext(ctx, fmt.Sprintf("failed to send %s event: %v", event, err))
+						return
+					}
 				}
 				started = true
 			}
@@ -1123,7 +1134,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 					closeCurrent("completed")
 					outputIndex++
 					itemID := fmt.Sprintf("rs_%d", outputIndex)
-					if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+					if err := send(&openai.ResponseStreamChunk{
 						Type: "response.output_item.added", OutputIdx: intPtr(outputIndex),
 						Item: &openai.ResponsesOutputItem{
 							ID: itemID, Type: "reasoning", Status: "in_progress",
@@ -1134,7 +1145,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 						slog.ErrorContext(ctx, fmt.Sprintf("failed to send output_item.added event: %v", err))
 						continue
 					}
-					if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+					if err := send(&openai.ResponseStreamChunk{
 						Type: "response.content_part.added", ItemID: itemID, OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0),
 						Part: &openai.ResponsesOutputContentItem{Type: "reasoning_text"},
 					}); err != nil {
@@ -1144,7 +1155,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 					currentKind = kindReasoning
 				}
 				reasoningBuffer += reasoningContent
-				if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+				if err := send(&openai.ResponseStreamChunk{
 					Type: "response.reasoning_text.delta", ItemID: fmt.Sprintf("rs_%d", outputIndex), OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0), Delta: reasoningContent,
 				}); err != nil {
 					slog.ErrorContext(ctx, fmt.Sprintf("failed to send reasoning_text.delta event: %v", err))
@@ -1156,16 +1167,16 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 				if currentKind != kindText {
 					closeCurrent("completed")
 					outputIndex++
-					itemID := fmt.Sprintf("msg_%d", outputIndex)
-					if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+					textItemID = fmt.Sprintf("msg_%d", outputIndex)
+					if err := send(&openai.ResponseStreamChunk{
 						Type: "response.output_item.added", OutputIdx: intPtr(outputIndex),
-						Item: &openai.ResponsesOutputItem{ID: itemID, Type: "message", Role: "assistant", Status: "in_progress", Content: []*openai.ResponsesOutputContentItem{}},
+						Item: &openai.ResponsesOutputItem{ID: textItemID, Type: "message", Role: "assistant", Status: "in_progress", Content: []*openai.ResponsesOutputContentItem{}},
 					}); err != nil {
 						slog.ErrorContext(ctx, fmt.Sprintf("failed to send output_item.added event: %v", err))
 						continue
 					}
-					if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
-						Type: "response.content_part.added", OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0),
+					if err := send(&openai.ResponseStreamChunk{
+						Type: "response.content_part.added", ItemID: textItemID, OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0),
 						Part: &openai.ResponsesOutputContentItem{Type: "output_text", Text: ""},
 					}); err != nil {
 						slog.ErrorContext(ctx, fmt.Sprintf("failed to send content_part.added event: %v", err))
@@ -1174,8 +1185,8 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 					currentKind = kindText
 				}
 				textBuffer += deltaContent
-				if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
-					Type: "response.output_text.delta", OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0), Delta: deltaContent,
+				if err := send(&openai.ResponseStreamChunk{
+					Type: "response.output_text.delta", ItemID: textItemID, OutputIdx: intPtr(outputIndex), ContentIdx: intPtr(0), Delta: deltaContent,
 				}); err != nil {
 					slog.ErrorContext(ctx, fmt.Sprintf("failed to send output_text.delta event: %v", err))
 				}
@@ -1253,8 +1264,10 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 							addedItem.Execution = "client"
 						}
 						addedItem.ToolSearchArguments = json.RawMessage("{}")
+					default:
+						addedItem.Arguments = new(string)
 					}
-					if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+					if err := send(&openai.ResponseStreamChunk{
 						Type: "response.output_item.added", OutputIdx: intPtr(ts.outputIndex), Item: addedItem,
 					}); err != nil {
 						slog.ErrorContext(ctx, fmt.Sprintf("failed to send output_item.added event: %v", err))
@@ -1280,7 +1293,7 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 					if ts.kind == responsesToolCustom {
 						eventType = "response.custom_tool_call_input.delta"
 					}
-					if err := e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
+					if err := send(&openai.ResponseStreamChunk{
 						Type: eventType, ItemID: ts.itemID, OutputIdx: intPtr(ts.outputIndex), Delta: payload,
 					}); err != nil {
 						slog.ErrorContext(ctx, fmt.Sprintf("failed to send %s event: %v", eventType, err))

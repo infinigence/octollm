@@ -166,8 +166,8 @@ func (m *responsesMerger) Merge(chunk *octollm.StreamChunk) error {
 
 	case "response.function_call_arguments.done":
 		acc := m.accFor(event)
-		if acc.args.Len() == 0 && event.Arguments != "" {
-			acc.args.WriteString(event.Arguments)
+		if acc.args.Len() == 0 && event.Arguments != nil {
+			acc.args.WriteString(*event.Arguments)
 		}
 		acc.sawArgs = true
 
@@ -399,7 +399,8 @@ func (a *responsesItemAcc) build() *openai.ResponsesOutputItem {
 			item.ToolSearchArguments = json.RawMessage("{}")
 		}
 	case a.sawArgs || a.typ == "function_call":
-		item.Arguments = a.args.String()
+		arguments := a.args.String()
+		item.Arguments = &arguments
 	case a.sawReasoning || a.sawSummary || a.typ == "reasoning":
 		if a.sawReasoning {
 			item.Content = append(item.Content, &openai.ResponsesOutputContentItem{

@@ -375,7 +375,9 @@ func responsesOutputItemString(i *ResponsesOutputItem) string {
 		}
 		switch i.Type {
 		case "function_call":
-			fmt.Fprintf(w, ", args_len=%d", len(i.Arguments))
+			if i.Arguments != nil {
+				fmt.Fprintf(w, ", args_len=%d", len(*i.Arguments))
+			}
 		case "custom_tool_call":
 			fmt.Fprintf(w, ", input_len=%d", len(i.Input))
 		case "tool_search_call":

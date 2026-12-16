@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func stringPtr(s string) *string { return &s }
+
 func boolPtr(b bool) *bool {
 	return &b
 }
@@ -728,7 +730,7 @@ func TestResponsesResponse_Marshal_UnmarshalJSON(t *testing.T) {
 				Status: "completed",
 				Model:  "m",
 				Output: []*ResponsesOutputItem{
-					{ID: "fc_1", Type: "function_call", CallID: "call_1", Name: "get_weather", Arguments: `{"city":"Tokyo"}`},
+					{ID: "fc_1", Type: "function_call", CallID: "call_1", Name: "get_weather", Arguments: stringPtr(`{"city":"Tokyo"}`)},
 				},
 			},
 		},
@@ -747,7 +749,7 @@ func TestResponsesResponse_Marshal_UnmarshalJSON(t *testing.T) {
 				Status: "completed",
 				Model:  "m",
 				Output: []*ResponsesOutputItem{
-					{ID: "fc_1", Type: "function_call", CallID: "call_1", Name: "close_agent", Namespace: "multi_agent_v1", Arguments: "{}"},
+					{ID: "fc_1", Type: "function_call", CallID: "call_1", Name: "close_agent", Namespace: "multi_agent_v1", Arguments: stringPtr("{}")},
 					{ID: "ctc_2", Type: "custom_tool_call", CallID: "call_2", Name: "apply_patch", Input: "patch"},
 					{ID: "tsc_3", Type: "tool_search_call", CallID: "call_3", Execution: "client", ToolSearchArguments: json.RawMessage(`{"query":"shell"}`)},
 				},
@@ -794,7 +796,7 @@ func TestResponsesOutputItem_MarshalJSON(t *testing.T) {
 		{
 			Name:   "FunctionCallDoesNotGrowContentOrSummary",
 			JSON:   `{"id":"fc_0","type":"function_call","call_id":"call_1","name":"ping","arguments":"{}"}`,
-			Object: ResponsesOutputItem{ID: "fc_0", Type: "function_call", CallID: "call_1", Name: "ping", Arguments: "{}"},
+			Object: ResponsesOutputItem{ID: "fc_0", Type: "function_call", CallID: "call_1", Name: "ping", Arguments: stringPtr("{}")},
 		},
 		{
 			Name:   "CustomToolCallAddedKeepsEmptyInput",

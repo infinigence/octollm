@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 
 	"github.com/infinigence/octollm/pkg/octollm"
 	"github.com/infinigence/octollm/pkg/types/openai"
@@ -735,7 +736,8 @@ func TestResponsesToolCallItem_TruncatedArguments(t *testing.T) {
 		Function: &openai.ToolCallFunction{Name: "get_weather", Arguments: args},
 	}, 0)
 	require.NotNil(t, item)
-	assert.Equal(t, args, item.Arguments)
+	require.NotNil(t, item.Arguments)
+	assert.Equal(t, args, *item.Arguments)
 }
 
 func TestChatCompletionToResponses_convertNonStreamResponseBody_Reasoning(t *testing.T) {
@@ -959,6 +961,9 @@ func runChatCompletionToResponses_convertStreamResponseWithConversion(t *testing
 
 		typeStr := gjson.GetBytes(bodyBytes, "type").String()
 		require.Equal(t, typeStr, dstChunk.Metadata["event"])
+		require.Equal(t, fmt.Sprint(len(responsesChunks)), gjson.GetBytes(bodyBytes, "sequence_number").Raw)
+		bodyBytes, err = sjson.DeleteBytes(bodyBytes, "sequence_number")
+		require.NoError(t, err)
 		responsesChunks = append(responsesChunks, string(bodyBytes))
 	}
 	dstStream.Close()
@@ -985,11 +990,12 @@ func TestChatCompletionToResponses_convertStreamResponse_SimpleText(t *testing.T
 
 	expectedResponsesChunks := []string{
 		`{"type":"response.created","response":{"id":"c1","object":"response","status":"in_progress","model":"gpt-4o","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
+		`{"type":"response.in_progress","response":{"id":"c1","object":"response","status":"in_progress","model":"gpt-4o","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
 		`{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_0","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
-		`{"type":"response.content_part.added","output_index":0,"content_index":0,"part":{"type":"output_text"}}`,
-		`{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"Hello"}`,
-		`{"type":"response.output_text.done","output_index":0,"content_index":0,"text":"Hello"}`,
-		`{"type":"response.content_part.done","output_index":0,"content_index":0}`,
+		`{"type":"response.content_part.added","item_id":"msg_0","output_index":0,"content_index":0,"part":{"type":"output_text"}}`,
+		`{"type":"response.output_text.delta","item_id":"msg_0","output_index":0,"content_index":0,"delta":"Hello"}`,
+		`{"type":"response.output_text.done","item_id":"msg_0","output_index":0,"content_index":0,"text":"Hello"}`,
+		`{"type":"response.content_part.done","item_id":"msg_0","output_index":0,"content_index":0}`,
 		`{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_0","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Hello"}]}}`,
 		`{"type":"response.completed","response":{"id":"c1","object":"response","status":"completed","model":"gpt-4o","output":[{"id":"msg_0","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Hello"}]}],"usage":{"input_tokens":10,"output_tokens":1,"total_tokens":11}}}`,
 	}
@@ -1009,7 +1015,8 @@ func TestChatCompletionToResponses_convertStreamResponse_ToolCall(t *testing.T) 
 
 	expectedResponsesChunks := []string{
 		`{"type":"response.created","response":{"id":"c2","object":"response","status":"in_progress","model":"gpt-4o","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
-		`{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_0","type":"function_call","call_id":"call_1","name":"get_weather"}}`,
+		`{"type":"response.in_progress","response":{"id":"c2","object":"response","status":"in_progress","model":"gpt-4o","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_0","type":"function_call","call_id":"call_1","name":"get_weather","arguments":""}}`,
 		`{"type":"response.function_call_arguments.delta","item_id":"fc_0","output_index":0,"delta":"{\"city\":"}`,
 		`{"type":"response.function_call_arguments.delta","item_id":"fc_0","output_index":0,"delta":"\"Tokyo\"}"}`,
 		`{"type":"response.function_call_arguments.done","item_id":"fc_0","output_index":0,"arguments":"{\"city\":\"Tokyo\"}"}`,
@@ -1039,7 +1046,8 @@ func TestChatCompletionToResponses_convertStreamResponse_ToolVariants(t *testing
 	}
 	expectedResponsesChunks := []string{
 		`{"type":"response.created","response":{"id":"tools_2","object":"response","created_at":1,"status":"in_progress","model":"gpt-5.4","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
-		`{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_0","type":"function_call","call_id":"call_close","name":"close_agent","namespace":"multi_agent_v1"}}`,
+		`{"type":"response.in_progress","response":{"id":"tools_2","object":"response","created_at":1,"status":"in_progress","model":"gpt-5.4","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_0","type":"function_call","call_id":"call_close","name":"close_agent","namespace":"multi_agent_v1","arguments":""}}`,
 		`{"type":"response.function_call_arguments.delta","item_id":"fc_0","output_index":0,"delta":"{}"}`,
 		`{"type":"response.function_call_arguments.done","item_id":"fc_0","output_index":0,"arguments":"{}"}`,
 		`{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_0","type":"function_call","call_id":"call_close","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"}}`,
@@ -1073,6 +1081,7 @@ func TestChatCompletionToResponses_convertStreamResponse_ReasoningOnlyLength(t *
 
 	expectedResponsesChunks := []string{
 		`{"type":"response.created","response":{"id":"c12","object":"response","created_at":1,"status":"in_progress","model":"o3","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
+		`{"type":"response.in_progress","response":{"id":"c12","object":"response","created_at":1,"status":"in_progress","model":"o3","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
 		`{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_0","type":"reasoning","status":"in_progress","content":[],"summary":[]}}`,
 		`{"type":"response.content_part.added","item_id":"rs_0","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":""}}`,
 		`{"type":"response.reasoning_text.delta","item_id":"rs_0","output_index":0,"content_index":0,"delta":"Think"}`,
@@ -1171,6 +1180,18 @@ func TestChatCompletionToResponses_convertStreamResponse_TerminalSemantics(t *te
 			expectedItemDone: `{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_0","type":"function_call","status":"incomplete","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Tok"}}`,
 			expectedTerminal: `{"type":"response.incomplete","response":{"id":"c19","object":"response","created_at":1,"status":"incomplete","model":"gpt-4o","incomplete_details":{"reason":"max_output_tokens"},"output":[{"id":"fc_0","type":"function_call","status":"incomplete","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Tok"}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`,
 		},
+		{
+			name: "ToolCallLengthBeforeArguments",
+			chatChunks: []string{
+				`{"id":"c19","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":""}}]},"finish_reason":null}]}`,
+				`{"id":"c19","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}`,
+				`{"id":"c19","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`,
+				`[DONE]`,
+			},
+			expectedArgsDone: `{"type":"response.function_call_arguments.done","item_id":"fc_0","output_index":0,"arguments":""}`,
+			expectedItemDone: `{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_0","type":"function_call","status":"incomplete","call_id":"call_1","name":"get_weather","arguments":""}}`,
+			expectedTerminal: `{"type":"response.incomplete","response":{"id":"c19","object":"response","created_at":1,"status":"incomplete","model":"gpt-4o","incomplete_details":{"reason":"max_output_tokens"},"output":[{"id":"fc_0","type":"function_call","status":"incomplete","call_id":"call_1","name":"get_weather","arguments":""}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -1211,6 +1232,7 @@ func TestChatCompletionToResponses_convertStreamResponse_ReasoningThenText(t *te
 
 	expectedResponsesChunks := []string{
 		`{"type":"response.created","response":{"id":"c3","object":"response","status":"in_progress","model":"o3","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
+		`{"type":"response.in_progress","response":{"id":"c3","object":"response","status":"in_progress","model":"o3","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
 		`{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_0","type":"reasoning","status":"in_progress","content":[],"summary":[]}}`,
 		`{"type":"response.content_part.added","item_id":"rs_0","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":""}}`,
 		`{"type":"response.reasoning_text.delta","item_id":"rs_0","output_index":0,"content_index":0,"delta":"Think"}`,
@@ -1218,10 +1240,10 @@ func TestChatCompletionToResponses_convertStreamResponse_ReasoningThenText(t *te
 		`{"type":"response.content_part.done","item_id":"rs_0","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":"Think"}}`,
 		`{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_0","type":"reasoning","status":"completed","content":[{"type":"reasoning_text","text":"Think"}],"summary":[]}}`,
 		`{"type":"response.output_item.added","output_index":1,"item":{"id":"msg_1","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
-		`{"type":"response.content_part.added","output_index":1,"content_index":0,"part":{"type":"output_text"}}`,
-		`{"type":"response.output_text.delta","output_index":1,"content_index":0,"delta":"42"}`,
-		`{"type":"response.output_text.done","output_index":1,"content_index":0,"text":"42"}`,
-		`{"type":"response.content_part.done","output_index":1,"content_index":0}`,
+		`{"type":"response.content_part.added","item_id":"msg_1","output_index":1,"content_index":0,"part":{"type":"output_text"}}`,
+		`{"type":"response.output_text.delta","item_id":"msg_1","output_index":1,"content_index":0,"delta":"42"}`,
+		`{"type":"response.output_text.done","item_id":"msg_1","output_index":1,"content_index":0,"text":"42"}`,
+		`{"type":"response.content_part.done","item_id":"msg_1","output_index":1,"content_index":0}`,
 		`{"type":"response.output_item.done","output_index":1,"item":{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"42"}]}}`,
 		`{"type":"response.completed","response":{"id":"c3","object":"response","status":"completed","model":"o3","output":[{"id":"rs_0","type":"reasoning","status":"completed","content":[{"type":"reasoning_text","text":"Think"}],"summary":[]},{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"42"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8,"output_tokens_details":{"reasoning_tokens":2}}}}`,
 	}
