@@ -702,19 +702,14 @@ func (c *responsesConversion) responsesToolCallItem(toolCall *openai.MessageTool
 			name = spec.name
 			namespace = spec.namespace
 		}
-		// Function arguments remain JSON text. Invalid or truncated function
-		// arguments retain the converter's existing empty-object fallback.
-		arguments := toolCall.Function.Arguments
-		if !json.Valid([]byte(arguments)) {
-			arguments = "{}"
-		}
+		// Function arguments are a string even when generation stops mid-JSON.
 		return &openai.ResponsesOutputItem{
 			ID:        fmt.Sprintf("fc_%d", outputIndex),
 			Type:      "function_call",
 			CallID:    toolCall.ID,
 			Name:      name,
 			Namespace: namespace,
-			Arguments: arguments,
+			Arguments: toolCall.Function.Arguments,
 		}
 	}
 }
@@ -1019,17 +1014,14 @@ func (e *ChatCompletionToResponses) convertStreamResponse(req *octollm.Request, 
 							Type: "response.function_call_arguments.done", ItemID: ts.itemID, OutputIdx: intPtr(ts.outputIndex), Arguments: string(arguments),
 						})
 					default:
-						arguments := ts.args
-						if !json.Valid([]byte(arguments)) {
-							arguments = "{}"
-						}
 						toolItem.Type = "function_call"
-						toolItem.Arguments = arguments
+						// Both done events must match the deltas, including a truncated last call.
+						toolItem.Arguments = ts.args
 						if status != "completed" {
 							toolItem.Status = status
 						}
 						_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
-							Type: "response.function_call_arguments.done", ItemID: ts.itemID, OutputIdx: intPtr(ts.outputIndex), Arguments: arguments,
+							Type: "response.function_call_arguments.done", ItemID: ts.itemID, OutputIdx: intPtr(ts.outputIndex), Arguments: toolItem.Arguments,
 						})
 					}
 					_ = e.sendResponsesChunk(ctx, outCh, &openai.ResponseStreamChunk{
