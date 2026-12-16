@@ -349,6 +349,81 @@ func TestChatCompletionToResponses_convertRequestBody_FunctionCallAndOutput(t *t
 	testChatCompletionToResponses_convertRequestBody(t, responsesReqJSON, expectedChatReqJSON)
 }
 
+func TestChatCompletionToResponses_convertRequestBody_FunctionCallOutputContent(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		output  string
+		content string
+	}{
+		{
+			name:    "single text part stays an array",
+			output:  `[{"type":"input_text","text":"one"}]`,
+			content: `[{"type":"text","text":"one"}]`,
+		},
+		{
+			name: "preserve text boundaries",
+			output: `[
+				{"type":"input_text","text":"one"},
+				{"type":"input_text","text":"two"},
+				{"type":"output_text","text":"three"},
+				{"type":"refusal","refusal":"four"}
+			]`,
+			content: `[
+				{"type":"text","text":"one"},
+				{"type":"text","text":"two"},
+				{"type":"text","text":"three"},
+				{"type":"text","text":"four"}
+			]`,
+		},
+		{
+			name: "preserve interleaved image and text order",
+			output: `[
+				{"type":"input_image","image_url":"data:image/png;base64,AAAA"},
+				{"type":"input_text","text":"before"},
+				{"type":"input_image","image_url":{"url":"https://example.com/after.png"}},
+				{"type":"input_text","text":"after"}
+			]`,
+			content: `[
+				{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},
+				{"type":"text","text":"before"},
+				{"type":"image_url","image_url":{"url":"https://example.com/after.png"}},
+				{"type":"text","text":"after"}
+			]`,
+		},
+		{
+			name:    "image only",
+			output:  `[{"type":"input_image","image_url":"https://example.com/a.png"}]`,
+			content: `[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]`,
+		},
+		{
+			name:    "no usable parts",
+			output:  `[null,{"type":"input_image"},{"type":"input_image","image_url":""},{"type":"input_file","file_id":"file_1"}]`,
+			content: `""`,
+		},
+		{name: "empty array", output: `[]`, content: `""`},
+		{name: "null", output: `null`, content: `""`},
+		{name: "missing", content: `""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			field := ""
+			if tc.output != "" {
+				field = `,"output":` + tc.output
+			}
+			testChatCompletionToResponses_convertRequestBody(t, `{
+				"model":"test","input":[
+					{"type":"function_call","name":"inspect","call_id":"c1","arguments":"{}"},
+					{"type":"function_call_output","call_id":"c1"`+field+`}
+				]
+			}`, `{
+				"model":"test","messages":[
+					{"role":"assistant","tool_calls":[{"id":"c1","index":0,"type":"function","function":{"name":"inspect","arguments":"{}"}}]},
+					{"role":"tool","tool_call_id":"c1","content":`+tc.content+`}
+				]
+			}`)
+		})
+	}
+}
+
 func TestChatCompletionToResponses_convertRequestBody_MultipleParallelToolCalls(t *testing.T) {
 	responsesReqJSON := `{
 		"model": "gpt-4o",

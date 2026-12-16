@@ -388,7 +388,7 @@ func (e *ChatCompletionToResponses) convertRequestBody(ctx context.Context, srcB
 				messages = append(messages, &openai.Message{
 					Role:       "tool",
 					ToolCallID: it.CallID,
-					Content:    openai.MessageContentString(responsesToolOutputText(it.Output)),
+					Content:    responsesToolOutputContent(it.Output),
 				})
 			case *openai.ResponsesInputToolSearchOutput:
 				flushAssistant()
@@ -406,7 +406,7 @@ func (e *ChatCompletionToResponses) convertRequestBody(ctx context.Context, srcB
 				messages = append(messages, &openai.Message{
 					Role:       "tool",
 					ToolCallID: it.CallID,
-					Content:    openai.MessageContentString(it.Output.ExtractText()),
+					Content:    responsesToolOutputContent(it.Output),
 				})
 			default:
 				// Unknown items remain unmapped, but still delimit a run of
@@ -470,35 +470,44 @@ func convertResponsesInputMessage(src *openai.ResponsesInputMessage) *openai.Mes
 	case openai.ResponsesInputMessageContentString:
 		msg.Content = openai.MessageContentString(content)
 	case openai.ResponsesInputMessageContentArray:
-		var parts []*openai.MessageContentItem
-		for _, part := range content {
-			if part == nil {
-				continue
-			}
-			switch part.Type {
-			case "input_text", "output_text":
-				// output_text is what an assistant turn replayed from a previous
-				// response carries; both map onto a chat text part.
-				parts = append(parts, &openai.MessageContentItem{Type: "text", Text: part.Text})
-			case "refusal":
-				parts = append(parts, &openai.MessageContentItem{Type: "text", Text: part.Refusal})
-			case "input_image":
-				if part.ImageURL != nil {
-					parts = append(parts, &openai.MessageContentItem{
-						Type:     "image_url",
-						ImageURL: &openai.MessageContentItemImageURL{URL: part.ImageURL.GetImageUrl()},
-					})
-				}
-			}
-		}
+		parts := responsesContentParts(content)
 		if len(parts) == 0 {
 			return nil
 		}
-		msg.Content = openai.MessageContentArray(parts)
+		msg.Content = parts
 	default:
 		return nil
 	}
 	return msg
+}
+
+// Preserve part boundaries and order for both messages and tool results.
+func responsesContentParts(content []*openai.ResponsesInputMessageContentPart) openai.MessageContentArray {
+	var parts openai.MessageContentArray
+	for _, part := range content {
+		if part == nil {
+			continue
+		}
+		switch part.Type {
+		case "input_text", "output_text":
+			// output_text is what an assistant turn replayed from a previous
+			// response carries; both map onto a chat text part.
+			parts = append(parts, &openai.MessageContentItem{Type: "text", Text: part.Text})
+		case "refusal":
+			parts = append(parts, &openai.MessageContentItem{Type: "text", Text: part.Refusal})
+		case "input_image":
+			if part.ImageURL == nil {
+				continue
+			}
+			if url := part.ImageURL.GetImageUrl(); url != "" {
+				parts = append(parts, &openai.MessageContentItem{
+					Type:     "image_url",
+					ImageURL: &openai.MessageContentItemImageURL{URL: url},
+				})
+			}
+		}
+	}
+	return parts
 }
 
 func responsesReasoningReplayText(src *openai.ResponsesInputReasoning) string {
@@ -543,31 +552,17 @@ func chatMessageText(content openai.MessageContent) string {
 	}
 }
 
-func responsesToolOutputText(output openai.ResponsesFunctionCallOutputValue) string {
+func responsesToolOutputContent(output openai.ResponsesFunctionCallOutputValue) openai.MessageContent {
 	switch output := output.(type) {
 	case openai.ResponsesFunctionCallOutputString:
-		return string(output)
+		return openai.MessageContentString(output)
 	case openai.ResponsesFunctionCallOutputArray:
-		var text strings.Builder
-		for _, part := range output {
-			if part == nil {
-				continue
-			}
-			switch part.Type {
-			case "input_text", "output_text":
-				text.WriteString(part.Text)
-			case "refusal":
-				text.WriteString(part.Refusal)
-			case "input_image":
-				if part.ImageURL != nil {
-					fmt.Fprintf(&text, "[img:%s]", part.ImageURL.GetImageUrl())
-				}
-			}
+		if parts := responsesContentParts(output); len(parts) > 0 {
+			return parts
 		}
-		return text.String()
-	default:
-		return ""
 	}
+	// Keep the tool message paired with its call even when no usable parts remain.
+	return openai.MessageContentString("")
 }
 
 func responsesToolSearchArgumentsString(arguments json.RawMessage) string {
