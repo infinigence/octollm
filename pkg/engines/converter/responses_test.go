@@ -697,6 +697,15 @@ func TestChatCompletionToResponses_convertNonStreamResponseBody_ToolCall(t *test
 	testChatCompletionToResponses_convertNonStreamResponseBody(t, chatRespJSON, expectedResponsesRespJSON)
 }
 
+func TestResponsesToolCallItem_TruncatedArguments(t *testing.T) {
+	const args = `{"city":"Tok`
+	item := newResponsesConversion().responsesToolCallItem(&openai.MessageToolCall{
+		Function: &openai.ToolCallFunction{Name: "get_weather", Arguments: args},
+	}, 0)
+	require.NotNil(t, item)
+	assert.Equal(t, args, item.Arguments)
+}
+
 func TestChatCompletionToResponses_convertNonStreamResponseBody_Reasoning(t *testing.T) {
 	chatRespJSON := `{
 		"id": "c3", "object": "chat.completion", "created": 1, "model": "o3",
@@ -1048,6 +1057,7 @@ func TestChatCompletionToResponses_convertStreamResponse_TerminalSemantics(t *te
 	testCases := []struct {
 		name             string
 		chatChunks       []string
+		expectedArgsDone string
 		expectedItemDone string
 		expectedTerminal string
 	}{
@@ -1120,13 +1130,14 @@ func TestChatCompletionToResponses_convertStreamResponse_TerminalSemantics(t *te
 		{
 			name: "ToolCallLength",
 			chatChunks: []string{
-				`{"id":"c19","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"}}]},"finish_reason":null}]}`,
+				`{"id":"c19","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Tok"}}]},"finish_reason":null}]}`,
 				`{"id":"c19","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}`,
 				`{"id":"c19","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`,
 				`[DONE]`,
 			},
-			expectedItemDone: `{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_0","type":"function_call","status":"incomplete","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"}}`,
-			expectedTerminal: `{"type":"response.incomplete","response":{"id":"c19","object":"response","created_at":1,"status":"incomplete","model":"gpt-4o","incomplete_details":{"reason":"max_output_tokens"},"output":[{"id":"fc_0","type":"function_call","status":"incomplete","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`,
+			expectedArgsDone: `{"type":"response.function_call_arguments.done","item_id":"fc_0","output_index":0,"arguments":"{\"city\":\"Tok"}`,
+			expectedItemDone: `{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_0","type":"function_call","status":"incomplete","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Tok"}}`,
+			expectedTerminal: `{"type":"response.incomplete","response":{"id":"c19","object":"response","created_at":1,"status":"incomplete","model":"gpt-4o","incomplete_details":{"reason":"max_output_tokens"},"output":[{"id":"fc_0","type":"function_call","status":"incomplete","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Tok"}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`,
 		},
 	}
 
@@ -1145,6 +1156,10 @@ func TestChatCompletionToResponses_convertStreamResponse_TerminalSemantics(t *te
 			}
 			require.Equal(t, 1, terminalCount)
 			require.JSONEq(t, tc.expectedTerminal, chunks[len(chunks)-1])
+			if tc.expectedArgsDone != "" {
+				require.GreaterOrEqual(t, len(chunks), 3)
+				require.JSONEq(t, tc.expectedArgsDone, chunks[len(chunks)-3])
+			}
 			if tc.expectedItemDone != "" {
 				require.GreaterOrEqual(t, len(chunks), 2)
 				require.JSONEq(t, tc.expectedItemDone, chunks[len(chunks)-2])
