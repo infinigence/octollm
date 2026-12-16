@@ -42,12 +42,12 @@ type ResponsesOutputItem struct {
 	Content []*ResponsesOutputContentItem `json:"content,omitempty"`
 
 	// function_call, custom_tool_call and tool_search_call item fields.
-	CallID    string `json:"call_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Namespace string `json:"namespace,omitempty"`
-	Arguments string `json:"arguments,omitempty"`
-	Input     string `json:"input,omitempty"`
-	Execution string `json:"execution,omitempty"`
+	CallID    string  `json:"call_id,omitempty"`
+	Name      string  `json:"name,omitempty"`
+	Namespace string  `json:"namespace,omitempty"`
+	Arguments *string `json:"arguments,omitempty"`
+	Input     string  `json:"input,omitempty"`
+	Execution string  `json:"execution,omitempty"`
 
 	// ToolSearchArguments is the object-valued arguments of a tool_search_call.
 	// Function calls continue to use the string-valued Arguments field above.
@@ -228,7 +228,8 @@ type ResponsesOutputTokenDetails struct {
 //
 // Reference: https://platform.openai.com/docs/api-reference/responses-streaming
 type ResponseStreamChunk struct {
-	Type string `json:"type"`
+	SequenceNumber *int   `json:"sequence_number,omitempty"`
+	Type           string `json:"type"`
 
 	// response.output_text.delta
 	Delta string `json:"delta,omitempty"`
@@ -250,7 +251,7 @@ type ResponseStreamChunk struct {
 	CallID     string `json:"call_id,omitempty"`
 	Name       string `json:"name,omitempty"`
 	// response.function_call_arguments.done
-	Arguments string `json:"arguments,omitempty"`
+	Arguments *string `json:"arguments,omitempty"`
 	// response.custom_tool_call_input.done
 	Input string `json:"input,omitempty"`
 
