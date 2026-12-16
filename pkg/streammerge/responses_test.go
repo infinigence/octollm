@@ -71,7 +71,20 @@ func TestResponsesMerger_ReasoningThenText(t *testing.T) {
 		`{"type":"response.content_part.done","output_index":1,"content_index":0}`,
 		`{"type":"response.output_item.done","output_index":1,"item":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"42"}]}}`,
 		`{"type":"response.completed","response":{"id":"c3","object":"response","status":"completed","model":"o3","usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8,"output_tokens_details":{"reasoning_tokens":2}}}}`,
-	}, `{"id":"c3","object":"response","status":"completed","model":"o3","output":[{"id":"rs_0","type":"reasoning","summary":[{"type":"summary_text","text":"Think"}]},{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"42"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8,"output_tokens_details":{"reasoning_tokens":2}}}`)
+	}, `{"id":"c3","object":"response","status":"completed","model":"o3","output":[{"id":"rs_0","type":"reasoning","content":[],"summary":[{"type":"summary_text","text":"Think"}]},{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"42"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8,"output_tokens_details":{"reasoning_tokens":2}}}`)
+}
+
+func TestResponsesMerger_ReasoningTextWithoutOutputItemDone(t *testing.T) {
+	runResponsesMerge(t, []string{
+		`{"type":"response.created","response":{"id":"c_raw","object":"response","status":"in_progress","model":"deepseek"}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_0","type":"reasoning","status":"in_progress","content":[],"summary":[]}}`,
+		`{"type":"response.content_part.added","item_id":"rs_0","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":""}}`,
+		`{"type":"response.reasoning_text.delta","item_id":"rs_0","output_index":0,"content_index":0,"delta":"Rea"}`,
+		`{"type":"response.reasoning_text.delta","item_id":"rs_0","output_index":0,"content_index":0,"delta":"son"}`,
+		`{"type":"response.reasoning_text.done","item_id":"rs_0","output_index":0,"content_index":0,"text":"Reason"}`,
+		`{"type":"response.content_part.done","item_id":"rs_0","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":"Reason"}}`,
+		`{"type":"response.completed","response":{"id":"c_raw","object":"response","status":"completed","model":"deepseek"}}`,
+	}, `{"id":"c_raw","object":"response","status":"completed","model":"deepseek","output":[{"id":"rs_0","type":"reasoning","content":[{"type":"reasoning_text","text":"Reason"}],"summary":[]}]}`)
 }
 
 // A gateway that streams deltas but never emits output_item.done must still
@@ -94,6 +107,20 @@ func TestResponsesMerger_ToolCallWithoutOutputItemDone(t *testing.T) {
 		`{"type":"response.function_call_arguments.delta","item_id":"fc_0","output_index":0,"delta":"\"Tokyo\"}"}`,
 		`{"type":"response.completed","response":{"id":"c5","object":"response","status":"completed","model":"gpt-4o"}}`,
 	}, `{"id":"c5","object":"response","status":"completed","model":"gpt-4o","output":[{"id":"fc_0","type":"function_call","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"}]}`)
+}
+
+func TestResponsesMerger_ToolVariantsWithoutOutputItemDone(t *testing.T) {
+	runResponsesMerge(t, []string{
+		`{"type":"response.created","response":{"id":"tools_merge","object":"response","status":"in_progress","model":"gpt-5.4"}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_0","type":"function_call","call_id":"call_close","name":"close_agent","namespace":"multi_agent_v1"}}`,
+		`{"type":"response.function_call_arguments.delta","item_id":"fc_0","output_index":0,"delta":"{}"}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"id":"ctc_1","type":"custom_tool_call","call_id":"call_custom","name":"apply_patch","input":""}}`,
+		`{"type":"response.custom_tool_call_input.delta","item_id":"ctc_1","output_index":1,"delta":"patch "}`,
+		`{"type":"response.custom_tool_call_input.delta","item_id":"ctc_1","output_index":1,"delta":"input"}`,
+		`{"type":"response.output_item.added","output_index":2,"item":{"id":"tsc_2","type":"tool_search_call","call_id":"call_search","execution":"client","arguments":{}}}`,
+		`{"type":"response.function_call_arguments.delta","item_id":"tsc_2","output_index":2,"delta":"{\"query\":\"shell\"}"}`,
+		`{"type":"response.completed","response":{"id":"tools_merge","object":"response","status":"completed","model":"gpt-5.4"}}`,
+	}, `{"id":"tools_merge","object":"response","status":"completed","model":"gpt-5.4","output":[{"id":"fc_0","type":"function_call","call_id":"call_close","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"},{"id":"ctc_1","type":"custom_tool_call","call_id":"call_custom","name":"apply_patch","input":"patch input"},{"id":"tsc_2","type":"tool_search_call","call_id":"call_search","execution":"client","arguments":{"query":"shell"}}]}`)
 }
 
 // Gateways that skip the deltas and only deliver the whole value on the done

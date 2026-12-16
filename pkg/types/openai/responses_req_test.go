@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func stringPtr(s string) *string { return &s }
+
 func boolPtr(b bool) *bool {
 	return &b
 }
@@ -112,10 +114,22 @@ func TestResponsesRequest_Marshal_UnmarshalJSON(t *testing.T) {
 		},
 		{
 			Name: "ToolChoiceObject",
-			JSON: `{"model":"gpt-5.4","tool_choice":{"type":"function","name":"get_weather"}}`,
+			JSON: `{"model":"gpt-5.4","tool_choice":{"type":"function","name":"close_agent","namespace":"multi_agent_v1"}}`,
 			Object: ResponsesRequest{
 				Model:      "gpt-5.4",
-				ToolChoice: ResponsesToolChoiceObject{Type: "function", Name: "get_weather"},
+				ToolChoice: ResponsesToolChoiceObject{Type: "function", Name: "close_agent", Namespace: "multi_agent_v1"},
+			},
+		},
+		{
+			Name: "NamespaceCustomAndToolSearchTools",
+			JSON: `{"model":"gpt-5.4","tools":[{"type":"namespace","name":"multi_agent_v1","tools":[{"type":"function","name":"close_agent","parameters":{"type":"object"}}]},{"type":"custom","name":"apply_patch","description":"Apply a patch","format":{"type":"grammar","syntax":"lark"}},{"type":"tool_search","execution":"client"}]}`,
+			Object: ResponsesRequest{
+				Model: "gpt-5.4",
+				Tools: []*ResponseTool{
+					{Type: "namespace", Name: "multi_agent_v1", Tools: []*ResponseTool{{Type: "function", Name: "close_agent", Parameters: json.RawMessage(`{"type":"object"}`)}}},
+					{Type: "custom", Name: "apply_patch", Description: "Apply a patch", Format: json.RawMessage(`{"type":"grammar","syntax":"lark"}`)},
+					{Type: "tool_search", Execution: "client"},
+				},
 			},
 		},
 		{
@@ -305,11 +319,37 @@ func TestResponsesInputItem_Marshal_UnmarshalJSON(t *testing.T) {
 			Object: &ResponsesInputFunctionCallOutput{Type: "function_call_output", CallID: "call_1", Output: ResponsesFunctionCallOutputString("Sunny")},
 		},
 		{
+			Name:   "NamespacedFunctionCall",
+			JSON:   `{"type":"function_call","call_id":"call_1","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"}`,
+			Object: &ResponsesInputFunctionCall{Type: "function_call", CallID: "call_1", Name: "close_agent", Namespace: "multi_agent_v1", Arguments: "{}"},
+		},
+		{
+			Name:   "CustomToolCall",
+			JSON:   `{"type":"custom_tool_call","call_id":"call_2","name":"apply_patch","input":"*** Begin Patch\n*** End Patch"}`,
+			Object: &ResponsesInputCustomToolCall{Type: "custom_tool_call", CallID: "call_2", Name: "apply_patch", Input: "*** Begin Patch\n*** End Patch"},
+		},
+		{
+			Name:   "CustomToolCallOutput",
+			JSON:   `{"type":"custom_tool_call_output","call_id":"call_2","output":"ok"}`,
+			Object: &ResponsesInputCustomToolCallOutput{Type: "custom_tool_call_output", CallID: "call_2", Output: ResponsesFunctionCallOutputString("ok")},
+		},
+		{
+			Name:   "ToolSearchCall",
+			JSON:   `{"type":"tool_search_call","call_id":"call_3","status":"completed","execution":"client","arguments":{"query":"shell","limit":3}}`,
+			Object: &ResponsesInputToolSearchCall{Type: "tool_search_call", CallID: "call_3", Status: "completed", Execution: "client", Arguments: json.RawMessage(`{"query":"shell","limit":3}`)},
+		},
+		{
+			Name:   "ToolSearchOutput",
+			JSON:   `{"type":"tool_search_output","call_id":"call_3","output":[],"tools":[{"type":"function","name":"exec_command"}]}`,
+			Object: &ResponsesInputToolSearchOutput{Type: "tool_search_output", CallID: "call_3", Output: json.RawMessage(`[]`), Tools: []*ResponseTool{{Type: "function", Name: "exec_command"}}},
+		},
+		{
 			Name: "Reasoning",
-			JSON: `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"think"}],"encrypted_content":"enc"}`,
+			JSON: `{"type":"reasoning","id":"rs_1","content":[{"type":"reasoning_text","text":"raw think"}],"summary":[{"type":"summary_text","text":"think"}],"encrypted_content":"enc"}`,
 			Object: &ResponsesInputReasoning{
 				Type:             "reasoning",
 				ID:               "rs_1",
+				Content:          []*ResponsesReasoningContentPart{{Type: "reasoning_text", Text: "raw think"}},
 				Summary:          []*ResponsesReasoningSummaryPart{{Type: "summary_text", Text: "think"}},
 				EncryptedContent: "enc",
 			},
@@ -690,7 +730,28 @@ func TestResponsesResponse_Marshal_UnmarshalJSON(t *testing.T) {
 				Status: "completed",
 				Model:  "m",
 				Output: []*ResponsesOutputItem{
-					{ID: "fc_1", Type: "function_call", CallID: "call_1", Name: "get_weather", Arguments: `{"city":"Tokyo"}`},
+					{ID: "fc_1", Type: "function_call", CallID: "call_1", Name: "get_weather", Arguments: stringPtr(`{"city":"Tokyo"}`)},
+				},
+			},
+		},
+		{
+			Name: "ToolVariants",
+			JSON: `{
+				"id":"r4","status":"completed","model":"m",
+				"output":[
+					{"id":"fc_1","type":"function_call","call_id":"call_1","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"},
+					{"id":"ctc_2","type":"custom_tool_call","call_id":"call_2","name":"apply_patch","input":"patch"},
+					{"id":"tsc_3","type":"tool_search_call","call_id":"call_3","execution":"client","arguments":{"query":"shell"}}
+				]
+			}`,
+			Object: ResponsesResponse{
+				Id:     "r4",
+				Status: "completed",
+				Model:  "m",
+				Output: []*ResponsesOutputItem{
+					{ID: "fc_1", Type: "function_call", CallID: "call_1", Name: "close_agent", Namespace: "multi_agent_v1", Arguments: stringPtr("{}")},
+					{ID: "ctc_2", Type: "custom_tool_call", CallID: "call_2", Name: "apply_patch", Input: "patch"},
+					{ID: "tsc_3", Type: "tool_search_call", CallID: "call_3", Execution: "client", ToolSearchArguments: json.RawMessage(`{"query":"shell"}`)},
 				},
 			},
 		},
@@ -704,6 +765,53 @@ func TestResponsesResponse_Marshal_UnmarshalJSON(t *testing.T) {
 			assert.Equal(t, tc.Object, resp)
 		})
 		t.Run("Marshal_"+tc.Name, func(t *testing.T) {
+			data, err := json.Marshal(tc.Object)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.JSON, string(data))
+		})
+	}
+}
+
+func TestResponsesOutputItem_MarshalJSON(t *testing.T) {
+	testCases := []struct {
+		Name   string
+		JSON   string
+		Object ResponsesOutputItem
+	}{
+		{
+			Name:   "MessageAddedKeepsEmptyContent",
+			JSON:   `{"id":"msg_0","type":"message","role":"assistant","status":"in_progress","content":[]}`,
+			Object: ResponsesOutputItem{ID: "msg_0", Type: "message", Role: "assistant", Status: "in_progress"},
+		},
+		{
+			Name:   "ReasoningAddedKeepsEmptyContentAndSummary",
+			JSON:   `{"id":"rs_0","type":"reasoning","status":"in_progress","content":[],"summary":[]}`,
+			Object: ResponsesOutputItem{ID: "rs_0", Type: "reasoning", Status: "in_progress"},
+		},
+		{
+			Name:   "RawReasoningDone",
+			JSON:   `{"id":"rs_0","type":"reasoning","status":"completed","content":[{"type":"reasoning_text","text":"Think"}],"summary":[]}`,
+			Object: ResponsesOutputItem{ID: "rs_0", Type: "reasoning", Status: "completed", Content: []*ResponsesOutputContentItem{{Type: "reasoning_text", Text: "Think"}}},
+		},
+		{
+			Name:   "FunctionCallDoesNotGrowContentOrSummary",
+			JSON:   `{"id":"fc_0","type":"function_call","call_id":"call_1","name":"ping","arguments":"{}"}`,
+			Object: ResponsesOutputItem{ID: "fc_0", Type: "function_call", CallID: "call_1", Name: "ping", Arguments: stringPtr("{}")},
+		},
+		{
+			Name:   "CustomToolCallAddedKeepsEmptyInput",
+			JSON:   `{"id":"ctc_0","type":"custom_tool_call","status":"in_progress","call_id":"call_1","name":"apply_patch","input":""}`,
+			Object: ResponsesOutputItem{ID: "ctc_0", Type: "custom_tool_call", Status: "in_progress", CallID: "call_1", Name: "apply_patch"},
+		},
+		{
+			Name:   "ToolSearchCallUsesObjectArguments",
+			JSON:   `{"id":"tsc_0","type":"tool_search_call","call_id":"call_1","execution":"client","arguments":{"query":"shell"}}`,
+			Object: ResponsesOutputItem{ID: "tsc_0", Type: "tool_search_call", CallID: "call_1", Execution: "client", ToolSearchArguments: json.RawMessage(`{"query":"shell"}`)},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.Name, func(t *testing.T) {
 			data, err := json.Marshal(tc.Object)
 			require.NoError(t, err)
 			assert.JSONEq(t, tc.JSON, string(data))
@@ -739,6 +847,16 @@ func TestResponseStreamChunk_Marshal_UnmarshalJSON(t *testing.T) {
 				ItemID:    "fc_1",
 				OutputIdx: intPtr(1),
 				Delta:     `{"city":"Tokyo"}`,
+			},
+		},
+		{
+			Name: "CustomToolCallInputDone",
+			JSON: `{"type":"response.custom_tool_call_input.done","item_id":"ctc_1","output_index":1,"input":"patch"}`,
+			Object: ResponseStreamChunk{
+				Type:      "response.custom_tool_call_input.done",
+				ItemID:    "ctc_1",
+				OutputIdx: intPtr(1),
+				Input:     "patch",
 			},
 		},
 	}

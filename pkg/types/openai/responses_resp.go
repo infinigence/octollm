@@ -41,14 +41,94 @@ type ResponsesOutputItem struct {
 	Status  string                        `json:"status,omitempty"`
 	Content []*ResponsesOutputContentItem `json:"content,omitempty"`
 
-	// function_call item fields.
-	CallID    string `json:"call_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Arguments string `json:"arguments,omitempty"`
+	// function_call, custom_tool_call and tool_search_call item fields.
+	CallID    string  `json:"call_id,omitempty"`
+	Name      string  `json:"name,omitempty"`
+	Namespace string  `json:"namespace,omitempty"`
+	Arguments *string `json:"arguments,omitempty"`
+	Input     string  `json:"input,omitempty"`
+	Execution string  `json:"execution,omitempty"`
+
+	// ToolSearchArguments is the object-valued arguments of a tool_search_call.
+	// Function calls continue to use the string-valued Arguments field above.
+	ToolSearchArguments json.RawMessage `json:"-"`
 
 	// reasoning item fields.
 	Summary          []*ResponsesReasoningSummaryPart `json:"summary,omitempty"`
 	EncryptedContent string                           `json:"encrypted_content,omitempty"`
+}
+
+// MarshalJSON keeps the required empty arrays on message and reasoning items.
+// Codex uses output_item.added to create its active item; omitting content or
+// summary there makes it discard all subsequent deltas for that item.
+func (i ResponsesOutputItem) MarshalJSON() ([]byte, error) {
+	type Alias ResponsesOutputItem
+	emptyContent := func() []*ResponsesOutputContentItem {
+		return make([]*ResponsesOutputContentItem, 0)
+	}
+	emptySummary := func() []*ResponsesReasoningSummaryPart {
+		return make([]*ResponsesReasoningSummaryPart, 0)
+	}
+
+	switch i.Type {
+	case "message":
+		if i.Content == nil {
+			i.Content = emptyContent()
+		}
+		return json.Marshal(struct {
+			*Alias
+			Content []*ResponsesOutputContentItem `json:"content"`
+		}{Alias: (*Alias)(&i), Content: i.Content})
+	case "reasoning":
+		if i.Content == nil {
+			i.Content = emptyContent()
+		}
+		if i.Summary == nil {
+			i.Summary = emptySummary()
+		}
+		return json.Marshal(struct {
+			*Alias
+			Content []*ResponsesOutputContentItem    `json:"content"`
+			Summary []*ResponsesReasoningSummaryPart `json:"summary"`
+		}{Alias: (*Alias)(&i), Content: i.Content, Summary: i.Summary})
+	case "custom_tool_call":
+		return json.Marshal(struct {
+			*Alias
+			Input string `json:"input"`
+		}{Alias: (*Alias)(&i), Input: i.Input})
+	case "tool_search_call":
+		arguments := i.ToolSearchArguments
+		if len(arguments) == 0 {
+			arguments = json.RawMessage("{}")
+		}
+		return json.Marshal(struct {
+			*Alias
+			Arguments json.RawMessage `json:"arguments"`
+		}{Alias: (*Alias)(&i), Arguments: arguments})
+	default:
+		return json.Marshal((*Alias)(&i))
+	}
+}
+
+// UnmarshalJSON handles function_call's string arguments and tool_search_call's
+// object arguments without weakening either wire type into an interface{}.
+func (i *ResponsesOutputItem) UnmarshalJSON(data []byte) error {
+	type Alias ResponsesOutputItem
+	aux := struct {
+		Arguments json.RawMessage `json:"arguments"`
+		*Alias
+	}{Alias: (*Alias)(i)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if len(aux.Arguments) == 0 || string(aux.Arguments) == "null" {
+		return nil
+	}
+	if i.Type == "tool_search_call" {
+		i.ToolSearchArguments = aux.Arguments
+		return nil
+	}
+	return json.Unmarshal(aux.Arguments, &i.Arguments)
 }
 
 func (i *ResponsesOutputItem) ExtractText() string {
@@ -71,6 +151,19 @@ type ResponsesOutputContentItem struct {
 	Type    string `json:"type,omitempty"`
 	Text    string `json:"text,omitempty"`
 	Refusal string `json:"refusal,omitempty"`
+}
+
+// MarshalJSON keeps text on reasoning_text parts, including the empty part in
+// response.content_part.added.
+func (p ResponsesOutputContentItem) MarshalJSON() ([]byte, error) {
+	type Alias ResponsesOutputContentItem
+	if p.Type == "reasoning_text" {
+		return json.Marshal(struct {
+			*Alias
+			Text string `json:"text"`
+		}{Alias: (*Alias)(&p), Text: p.Text})
+	}
+	return json.Marshal((*Alias)(&p))
 }
 
 func (i *ResponsesOutputContentItem) ExtractText() string {
@@ -135,7 +228,8 @@ type ResponsesOutputTokenDetails struct {
 //
 // Reference: https://platform.openai.com/docs/api-reference/responses-streaming
 type ResponseStreamChunk struct {
-	Type string `json:"type"`
+	SequenceNumber *int   `json:"sequence_number,omitempty"`
+	Type           string `json:"type"`
 
 	// response.output_text.delta
 	Delta string `json:"delta,omitempty"`
@@ -157,7 +251,9 @@ type ResponseStreamChunk struct {
 	CallID     string `json:"call_id,omitempty"`
 	Name       string `json:"name,omitempty"`
 	// response.function_call_arguments.done
-	Arguments string `json:"arguments,omitempty"`
+	Arguments *string `json:"arguments,omitempty"`
+	// response.custom_tool_call_input.done
+	Input string `json:"input,omitempty"`
 
 	// Error carries the raw top-level error object of an in-stream error
 	// event (see ChatCompletionStreamChunk.Error). Lifecycle snapshot errors

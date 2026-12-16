@@ -363,14 +363,29 @@ func responsesOutputItemString(i *ResponsesOutputItem) string {
 	if i.Role != "" {
 		fmt.Fprintf(w, ", role=%s", i.Role)
 	}
-	if i.Type == "function_call" {
+	if i.Type == "function_call" || i.Type == "custom_tool_call" || i.Type == "tool_search_call" {
 		if i.CallID != "" {
 			fmt.Fprintf(w, ", call_id=%s", i.CallID)
 		}
 		if i.Name != "" {
 			fmt.Fprintf(w, ", name=%s", i.Name)
 		}
-		fmt.Fprintf(w, ", args_len=%d", len(i.Arguments))
+		if i.Namespace != "" {
+			fmt.Fprintf(w, ", namespace=%s", i.Namespace)
+		}
+		switch i.Type {
+		case "function_call":
+			if i.Arguments != nil {
+				fmt.Fprintf(w, ", args_len=%d", len(*i.Arguments))
+			}
+		case "custom_tool_call":
+			fmt.Fprintf(w, ", input_len=%d", len(i.Input))
+		case "tool_search_call":
+			fmt.Fprintf(w, ", args_len=%d", len(i.ToolSearchArguments))
+			if i.Execution != "" {
+				fmt.Fprintf(w, ", execution=%s", i.Execution)
+			}
+		}
 	}
 	if i.Type == "reasoning" {
 		writeReasoningFields(w, i.Summary, i.EncryptedContent)
@@ -531,7 +546,26 @@ func responsesInputItemString(item ResponsesInputItem) string {
 		}
 		w.WriteString("}")
 	case *ResponsesInputFunctionCall:
-		fmt.Fprintf(w, "{type=function_call, call_id=%s, name=%s, args_len=%d}", v.CallID, v.Name, len(v.Arguments))
+		fmt.Fprintf(w, "{type=function_call, call_id=%s, name=%s", v.CallID, v.Name)
+		if v.Namespace != "" {
+			fmt.Fprintf(w, ", namespace=%s", v.Namespace)
+		}
+		fmt.Fprintf(w, ", args_len=%d}", len(v.Arguments))
+	case *ResponsesInputCustomToolCall:
+		fmt.Fprintf(w, "{type=custom_tool_call, call_id=%s, name=%s, input_len=%d}", v.CallID, v.Name, len(v.Input))
+	case *ResponsesInputCustomToolCallOutput:
+		fmt.Fprintf(w, "{type=custom_tool_call_output, call_id=%s", v.CallID)
+		switch o := v.Output.(type) {
+		case ResponsesFunctionCallOutputString:
+			fmt.Fprintf(w, ", output=string(len=%d)", len(o))
+		case ResponsesFunctionCallOutputArray:
+			fmt.Fprintf(w, ", output=%s", responsesInputContentPartsString(o))
+		}
+		w.WriteString("}")
+	case *ResponsesInputToolSearchCall:
+		fmt.Fprintf(w, "{type=tool_search_call, call_id=%s, args_len=%d, execution=%s}", v.CallID, len(v.Arguments), v.Execution)
+	case *ResponsesInputToolSearchOutput:
+		fmt.Fprintf(w, "{type=tool_search_output, call_id=%s, output_len=%d, tools=%d}", v.CallID, len(v.Output), len(v.Tools))
 	case *ResponsesInputFunctionCallOutput:
 		fmt.Fprintf(w, "{type=function_call_output, call_id=%s", v.CallID)
 		switch o := v.Output.(type) {
@@ -543,6 +577,15 @@ func responsesInputItemString(item ResponsesInputItem) string {
 		w.WriteString("}")
 	case *ResponsesInputReasoning:
 		fmt.Fprintf(w, "{type=reasoning, id=%s", v.ID)
+		if len(v.Content) > 0 {
+			w.WriteString(", content=[")
+			for _, part := range v.Content {
+				if part != nil {
+					fmt.Fprintf(w, "%s(len=%d), ", part.Type, len(part.Text))
+				}
+			}
+			w.WriteString("]")
+		}
 		writeReasoningFields(w, v.Summary, v.EncryptedContent)
 		w.WriteString("}")
 	case *ResponsesInputRawItem:
@@ -559,6 +602,9 @@ func responsesToolChoiceString(tc ResponsesToolChoiceValue) string {
 	case ResponsesToolChoiceString:
 		return string(v)
 	case ResponsesToolChoiceObject:
+		if v.Namespace != "" && v.Name != "" {
+			return fmt.Sprintf("%s(%s/%s)", v.Type, v.Namespace, v.Name)
+		}
 		if v.Name != "" {
 			return fmt.Sprintf("%s(%s)", v.Type, v.Name)
 		}

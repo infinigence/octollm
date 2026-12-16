@@ -78,12 +78,20 @@ type MessageToolCall struct {
 	ID       string            `json:"id" binding:"required"`
 	Index    int               `json:"index" binding:"required"`
 	Type     string            `json:"type" binding:"required"`
-	Function *ToolCallFunction `json:"function" binding:"required"`
+	Function *ToolCallFunction `json:"function,omitempty"`
+	Custom   *ToolCallCustom   `json:"custom,omitempty"`
 }
 
 type ToolCallFunction struct {
 	Name      string `json:"name" binding:"required"`
 	Arguments string `json:"arguments" binding:"required"`
+}
+
+// ToolCallCustom carries a custom tool's freeform input. It is distinct from
+// ToolCallFunction.Arguments, which is a JSON-encoded function argument string.
+type ToolCallCustom struct {
+	Name  string `json:"name" binding:"required"`
+	Input string `json:"input" binding:"required"`
 }
 
 func (m *Message) UnmarshalJSON(data []byte) error {
