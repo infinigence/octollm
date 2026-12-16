@@ -514,6 +514,37 @@ func TestChatCompletionToResponses_convertRequestBody_NamespacedTools(t *testing
 	testChatCompletionToResponses_convertRequestBody(t, responsesReqJSON, expectedChatReqJSON)
 }
 
+func TestChatCompletionToResponses_convertRequestBody_FilterCustomTools(t *testing.T) {
+	testChatCompletionToResponses_convertRequestBody(t, `{
+		"model":"m","input":"hi","tools":[{"type":"custom","name":"apply_patch"}],"tool_choice":"required"
+	}`, `{
+		"model":"m","messages":[{"role":"user","content":"hi"}],"tool_choice":"required"
+	}`)
+
+	testChatCompletionToResponses_convertRequestBody(t, `{
+		"model":"m",
+		"tools":[
+			{"type":"custom","name":"apply_patch"},
+			{"type":"function","name":"apply_patch","parameters":{"type":"object"}},
+			{"type":"namespace","name":"ns","tools":[{"type":"custom","name":"exec"}]}
+		],
+		"input":[
+			{"role":"assistant","content":"editing"},
+			{"type":"custom_tool_call","name":"apply_patch","call_id":"c1","input":"patch"},
+			{"type":"function_call","name":"apply_patch","call_id":"c2","arguments":"{}"},
+			{"type":"custom_tool_call_output","call_id":"c1","output":"ignored"},
+			{"type":"function_call_output","call_id":"c2","output":"ok"}
+		]
+	}`, `{
+		"model":"m",
+		"tools":[{"type":"function","function":{"name":"apply_patch","description":"","parameters":{"type":"object"}}}],
+		"messages":[
+			{"role":"assistant","content":"editing","tool_calls":[{"id":"c2","index":0,"type":"function","function":{"name":"apply_patch","arguments":"{}"}}]},
+			{"role":"tool","tool_call_id":"c2","content":"ok"}
+		]
+	}`)
+}
+
 func TestChatCompletionToResponses_convertRequestBody_CustomAndToolSearch(t *testing.T) {
 	responsesReqJSON := `{
 		"model":"gpt-5.4",
@@ -526,21 +557,22 @@ func TestChatCompletionToResponses_convertRequestBody_CustomAndToolSearch(t *tes
 			{"type":"custom_tool_call","call_id":"call_patch","name":"apply_patch","input":"*** Begin Patch\n*** End Patch"},
 			{"type":"custom_tool_call_output","call_id":"call_patch","output":"ok"},
 			{"type":"tool_search_call","call_id":"call_search","execution":"client","arguments":{"query":"shell"}},
-			{"type":"tool_search_output","call_id":"call_search","output":[],"tools":[{"type":"namespace","name":"multi_agent_v1","tools":[{"type":"function","name":"close_agent","parameters":{"type":"object"}}]}]},
+			{"type":"tool_search_output","call_id":"call_search","output":[],"tools":[
+				{"type":"custom","name":"apply_patch"},
+				{"type":"namespace","name":"hidden","tools":[{"type":"custom","name":"exec"}]},
+				{"type":"namespace","name":"multi_agent_v1","tools":[{"type":"custom","name":"exec"},{"type":"function","name":"close_agent","parameters":{"type":"object"}}]}
+			]},
 			{"type":"function_call","call_id":"call_close","name":"close_agent","namespace":"multi_agent_v1","arguments":"{}"}
 		]
 	}`
 	expectedChatReqJSON := `{
 		"model":"gpt-5.4",
 		"messages":[
-			{"role":"assistant","tool_calls":[{"id":"call_patch","index":0,"type":"custom","custom":{"name":"apply_patch","input":"*** Begin Patch\n*** End Patch"}}]},
-			{"role":"tool","tool_call_id":"call_patch","content":"ok"},
-			{"role":"assistant","tool_calls":[{"id":"call_search","index":1,"type":"function","function":{"name":"tool_search","arguments":"{\"query\":\"shell\"}"}}]},
+			{"role":"assistant","tool_calls":[{"id":"call_search","index":0,"type":"function","function":{"name":"tool_search","arguments":"{\"query\":\"shell\"}"}}]},
 			{"role":"tool","tool_call_id":"call_search","content":"{\"type\":\"tool_search_output\",\"call_id\":\"call_search\",\"output\":[],\"tools\":[{\"type\":\"namespace\",\"name\":\"multi_agent_v1\",\"tools\":[{\"type\":\"function\",\"name\":\"close_agent\",\"parameters\":{\"type\":\"object\"}}]}]}"},
-			{"role":"assistant","tool_calls":[{"id":"call_close","index":2,"type":"function","function":{"name":"multi_agent_v1__close_agent","arguments":"{}"}}]}
+			{"role":"assistant","tool_calls":[{"id":"call_close","index":1,"type":"function","function":{"name":"multi_agent_v1__close_agent","arguments":"{}"}}]}
 		],
 		"tools":[
-			{"type":"custom","custom":{"name":"apply_patch","description":"Apply a patch","format":{"type":"grammar","syntax":"lark"}}},
 			{"type":"function","function":{"name":"tool_search","description":"Search and load Codex tools, plugins, connectors, and MCP namespaces for the current task.","parameters":{"type":"object","properties":{"query":{"type":"string","description":"Search query for tools or connectors to load."},"limit":{"type":"integer","description":"Maximum number of tool groups to return."}},"required":["query"]}}},
 			{"type":"function","function":{"name":"multi_agent_v1__close_agent","description":"","parameters":{"type":"object"}}}
 		],

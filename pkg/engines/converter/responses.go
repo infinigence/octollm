@@ -133,8 +133,6 @@ func (c *responsesConversion) registerTool(tool *openai.ResponseTool, namespace 
 	kind := responsesToolFunction
 	switch tool.Type {
 	case "function":
-	case "custom":
-		kind = responsesToolCustom
 	case "tool_search":
 		kind = responsesToolSearch
 	default:
@@ -162,15 +160,6 @@ func (c *responsesConversion) registerTool(tool *openai.ResponseTool, namespace 
 				Name:        &chatName,
 				Description: &description,
 				Parameters:  tool.Parameters,
-			},
-		})
-	case responsesToolCustom:
-		c.chatTools = append(c.chatTools, &openai.Tool{
-			Type: "custom",
-			Custom: &openai.CustomTool{
-				Name:        spec.chatName,
-				Description: tool.Description,
-				Format:      tool.Format,
 			},
 		})
 	case responsesToolSearch:
@@ -358,18 +347,8 @@ func (e *ChatCompletionToResponses) convertRequestBody(ctx context.Context, srcB
 				current := ensureAssistant()
 				current.ToolCalls = append(current.ToolCalls, toolCall)
 			case *openai.ResponsesInputCustomToolCall:
-				toolCall := &openai.MessageToolCall{
-					ID:    it.CallID,
-					Index: toolCallIndex,
-					Type:  "custom",
-					Custom: &openai.ToolCallCustom{
-						Name:  conversion.chatName(responsesToolCustom, "", it.Name),
-						Input: it.Input,
-					},
-				}
-				toolCallIndex++
-				current := ensureAssistant()
-				current.ToolCalls = append(current.ToolCalls, toolCall)
+				// Skip unsupported calls without splitting the surrounding assistant turn.
+				continue
 			case *openai.ResponsesInputToolSearchCall:
 				toolCall := &openai.MessageToolCall{
 					ID:    it.CallID,
@@ -384,15 +363,13 @@ func (e *ChatCompletionToResponses) convertRequestBody(ctx context.Context, srcB
 				current := ensureAssistant()
 				current.ToolCalls = append(current.ToolCalls, toolCall)
 			case *openai.ResponsesInputCustomToolCallOutput:
+				// Drop the result but keep the turn boundary.
 				flushAssistant()
-				messages = append(messages, &openai.Message{
-					Role:       "tool",
-					ToolCallID: it.CallID,
-					Content:    responsesToolOutputContent(it.Output),
-				})
 			case *openai.ResponsesInputToolSearchOutput:
 				flushAssistant()
-				raw, err := json.Marshal(it)
+				output := *it
+				output.Tools = withoutCustomTools(it.Tools)
+				raw, err := json.Marshal(output)
 				if err != nil {
 					return nil, fmt.Errorf("failed to preserve tool_search_output: %w", err)
 				}
@@ -563,6 +540,27 @@ func responsesToolOutputContent(output openai.ResponsesFunctionCallOutputValue) 
 	}
 	// Keep the tool message paired with its call even when no usable parts remain.
 	return openai.MessageContentString("")
+}
+
+// Search results are also replayed as tool messages. Filter their declarations
+// without modifying the parsed request shared by retries.
+func withoutCustomTools(tools []*openai.ResponseTool) []*openai.ResponseTool {
+	var kept []*openai.ResponseTool
+	for _, tool := range tools {
+		if tool == nil || tool.Type == "custom" {
+			continue
+		}
+		if tool.Type == "namespace" && len(tool.Tools) > 0 {
+			ns := *tool
+			ns.Tools = withoutCustomTools(tool.Tools)
+			if len(ns.Tools) == 0 {
+				continue
+			}
+			tool = &ns
+		}
+		kept = append(kept, tool)
+	}
+	return kept
 }
 
 func responsesToolSearchArgumentsString(arguments json.RawMessage) string {
