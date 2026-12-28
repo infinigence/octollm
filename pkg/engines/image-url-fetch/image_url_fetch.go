@@ -41,6 +41,9 @@ type ImageURLFetchEngine struct {
 	store   cache.Store
 	metrics *metrics.M
 
+	// pairIDFunc resolves the pair_id label for request-scoped metrics; nil leaves the label empty.
+	pairIDFunc func(ctx context.Context) string
+
 	deriver cache.KeyDeriver
 }
 
@@ -79,6 +82,10 @@ type ImageURLFetchConfig struct {
 
 	// Metrics is optional Prometheus instrumentation; nil disables.
 	Metrics *metrics.M
+	// PairIDFunc resolves the pair_id label value for one request. The engine does not know the
+	// host's pair identity (request header, context pair info, ...): the host injects a resolver here,
+	// analogous to limiter engines taking host-supplied label dimensions. Nil leaves the label empty.
+	PairIDFunc func(ctx context.Context) string
 
 	// Deriver maps remote URLs to cache keys; nil uses cache.URLKeyDeriver (plain SHA-256).
 	// Pass a *RegexKeyDeriver (see NewRegexKeyDeriver) to canonicalize whitelisted URL patterns via regex.
@@ -141,6 +148,7 @@ func NewImageURLFetchEngine(cfg ImageURLFetchConfig) (*ImageURLFetchEngine, erro
 		notifier:           cfg.Limits.Notifier,
 		store:              store,
 		metrics:            cfg.Metrics,
+		pairIDFunc:         cfg.PairIDFunc,
 		deriver:            deriver,
 	}, nil
 }
@@ -231,12 +239,19 @@ func (e *ImageURLFetchEngine) Process(req *octollm.Request) (*octollm.Response, 
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	ctx := req.Context()
+	pairID := ""
+	if e.pairIDFunc != nil {
+		pairID = e.pairIDFunc(ctx)
+	}
+	m := e.metrics.WithPairID(pairID)
+	// Carry pair_id on ctx so store implementations (IndexHTTPStore) label their own metrics the same way.
+	ctx = metrics.ContextWithPairID(ctx, pairID)
 	fetchStart := time.Now()
 	for u := range unique {
 		wg.Add(1)
 		go func(imageURL string) {
 			defer wg.Done()
-			mediaType, rawB64, n, fromCache, ferr := e.fetchRemoteImage(ctx, imageURL)
+			mediaType, rawB64, n, fromCache, ferr := e.fetchRemoteImage(ctx, imageURL, m)
 			mu.Lock()
 			result[imageURL] = fetchImageResult{
 				mediaType:    mediaType,
@@ -250,8 +265,8 @@ func (e *ImageURLFetchEngine) Process(req *octollm.Request) (*octollm.Response, 
 	}
 	wg.Wait()
 	fetchDuration := time.Since(fetchStart)
-	if e.metrics != nil {
-		e.metrics.ObserveRequestFetchDuration(fetchDuration)
+	if m != nil {
+		m.ObserveRequestFetchDuration(fetchDuration)
 	}
 
 	cacheHits := 0
@@ -267,8 +282,8 @@ func (e *ImageURLFetchEngine) Process(req *octollm.Request) (*octollm.Response, 
 		}
 	}
 	cacheHitRatio := float64(cacheHits) / float64(remoteImageCount)
-	if e.metrics != nil {
-		e.metrics.ObserveRequestCacheHitRatio(cacheHitRatio)
+	if m != nil {
+		m.ObserveRequestCacheHitRatio(cacheHitRatio)
 	}
 	slog.InfoContext(ctx, "[ImageURLFetchEngine] image fetch summary",
 		slog.Int("total_images", len(jobs)),
@@ -280,8 +295,8 @@ func (e *ImageURLFetchEngine) Process(req *octollm.Request) (*octollm.Response, 
 
 	for u, r := range result {
 		if r.err != nil {
-			if e.metrics != nil {
-				e.metrics.IncRejectedDueToImageDownload()
+			if m != nil {
+				m.IncRejectedDueToImageDownload()
 			}
 			return nil, fmt.Errorf("fetch image %q: %w", u, r.err)
 		}
@@ -299,11 +314,11 @@ func (e *ImageURLFetchEngine) Process(req *octollm.Request) (*octollm.Response, 
 		})
 		return nil, fmt.Errorf("%w: total image bytes %d exceeds limit %d: %w", ErrImageDownload, sumDecoded, maxReq, limits.ErrTotalImageSizeExceeded)
 	}
-	if e.metrics != nil && cacheHits == remoteImageCount {
-		e.metrics.IncFullCacheHitRequests()
+	if m != nil && cacheHits == remoteImageCount {
+		m.IncFullCacheHitRequests()
 	}
-	if e.metrics != nil {
-		e.metrics.ObserveRequestSumBytes(sumDecoded)
+	if m != nil {
+		m.ObserveRequestSumBytes(sumDecoded)
 	}
 
 	for _, job := range jobs {
@@ -349,14 +364,14 @@ func isDataURL(u string) bool {
 	return strings.HasPrefix(strings.ToLower(u), "data:")
 }
 
-func (e *ImageURLFetchEngine) fetchRemoteImage(ctx context.Context, url string) (mediaType string, rawBase64 string, decodedBytes int64, fromCache bool, err error) {
+func (e *ImageURLFetchEngine) fetchRemoteImage(ctx context.Context, url string, m *metrics.M) (mediaType string, rawBase64 string, decodedBytes int64, fromCache bool, err error) {
 	maxAttempts := e.retryCount + 1
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		mt, b64, n, cached, ferr := e.fetchRemoteImageOnce(ctx, url)
+		mt, b64, n, cached, ferr := e.fetchRemoteImageOnce(ctx, url, m)
 		if ferr == nil {
 			return mt, b64, n, cached, nil
 		}
@@ -365,7 +380,7 @@ func (e *ImageURLFetchEngine) fetchRemoteImage(ctx context.Context, url string) 
 	return "", "", 0, false, lastErr
 }
 
-func (e *ImageURLFetchEngine) fetchRemoteImageOnce(ctx context.Context, url string) (mediaType string, rawBase64 string, decodedBytes int64, fromCache bool, err error) {
+func (e *ImageURLFetchEngine) fetchRemoteImageOnce(ctx context.Context, url string, m *metrics.M) (mediaType string, rawBase64 string, decodedBytes int64, fromCache bool, err error) {
 	attemptTimeout := e.timeout
 	if attemptTimeout <= 0 {
 		attemptTimeout = 10 * time.Second
@@ -380,8 +395,8 @@ func (e *ImageURLFetchEngine) fetchRemoteImageOnce(ctx context.Context, url stri
 		} else if ok {
 			// Cache/index hit: do not ObserveDecodedBytes/IncHTTPFetches here to avoid double-counting size
 			// and to keep http_fetches_total as engine-origin HTTP only (see metrics package comment).
-			if e.metrics != nil {
-				e.metrics.IncCacheHits()
+			if m != nil {
+				m.IncCacheHits()
 			}
 			ct := readbody.NormalizeImageContentType(meta.ContentType)
 			b64 := base64.StdEncoding.EncodeToString(data)
@@ -434,10 +449,10 @@ func (e *ImageURLFetchEngine) fetchRemoteImageOnce(ctx context.Context, url stri
 		return "", "", 0, false, fmt.Errorf("%w: body size %d exceeds limit %d: %w", ErrImageDownload, len(data), maxBytesPerURL, limits.ErrPerImageSizeExceeded)
 	}
 
-	if e.metrics != nil {
-		e.metrics.ObserveHTTPFetchDuration(time.Since(httpStart))
-		e.metrics.ObserveDecodedBytes(int64(len(data)))
-		e.metrics.IncHTTPFetches()
+	if m != nil {
+		m.ObserveHTTPFetchDuration(time.Since(httpStart))
+		m.ObserveDecodedBytes(int64(len(data)))
+		m.IncHTTPFetches()
 	}
 	k := e.deriver.Key(url)
 	if e.store != nil {

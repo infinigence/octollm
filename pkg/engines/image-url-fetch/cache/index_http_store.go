@@ -128,8 +128,9 @@ func (s *IndexHTTPStore) Get(ctx context.Context, key string) ([]byte, Meta, boo
 	}
 
 	if s.Metrics != nil {
-		s.Metrics.ObserveHTTPFetchDuration(time.Since(httpStart))
-		s.Metrics.ObserveDecodedBytes(int64(len(data)))
+		m := s.Metrics.WithPairID(metrics.PairIDFromContext(ctx))
+		m.ObserveHTTPFetchDuration(time.Since(httpStart))
+		m.ObserveDecodedBytes(int64(len(data)))
 	}
 
 	return data, Meta{ContentType: ct}, true, nil
