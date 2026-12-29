@@ -74,7 +74,7 @@ func TestShardKeyConcurrency_Admission_AllDeniedReturnsNoBackendAvailable(t *tes
 	require.NoError(t, err)
 
 	resp, err := lb.Process(testhelper.CreateTestRequest())
-	require.EqualError(t, err, "no backend engine available")
+	require.ErrorIs(t, err, ErrNoAvailableEndpoint)
 	assert.Nil(t, resp)
 	assert.Equal(t, 0, engineA.callCount)
 	assert.Equal(t, 0, engineB.callCount)

@@ -15,6 +15,10 @@ import (
 	"github.com/infinigence/octollm/pkg/octollm"
 )
 
+// ErrNoAvailableEndpoint is returned when no backend can be selected and
+// there is no previous attempt error to return.
+var ErrNoAvailableEndpoint = errors.New("no backend engine available")
+
 type BackendItem struct {
 	Name   string // optional
 	Weight int

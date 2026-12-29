@@ -345,7 +345,7 @@ func (l *ShardKeyConcurrency) Process(req *octollm.Request) (*octollm.Response, 
 					cacheAwareRouteCounter.WithLabelValues(string(expectKind), string(lastActualKind), modelName, lastN).Inc()
 					return lastRealResp, lastRealErr
 				}
-				return nil, fmt.Errorf("no backend engine available")
+				return nil, ErrNoAvailableEndpoint
 			}
 
 			n, eng = selected.name, selected.engine

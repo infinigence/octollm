@@ -82,7 +82,7 @@ func TestShardKeyWRR_Admission_AllDeniedReturnsNoBackendAvailable(t *testing.T) 
 	before := snapshotCurrentWeights(lb)
 
 	resp, err := lb.Process(testhelper.CreateTestRequest())
-	require.EqualError(t, err, "no backend engine available")
+	require.ErrorIs(t, err, ErrNoAvailableEndpoint)
 	assert.Nil(t, resp)
 	assert.Equal(t, 0, engineA.callCount)
 	assert.Equal(t, 0, engineB.callCount)
@@ -303,7 +303,7 @@ func TestShardKeyWRR_Admission_AllZeroRollbackIsNoop(t *testing.T) {
 	before := snapshotCurrentWeights(lb)
 
 	resp, err := lb.Process(testhelper.CreateTestRequest())
-	require.EqualError(t, err, "no backend engine available")
+	require.ErrorIs(t, err, ErrNoAvailableEndpoint)
 	assert.Nil(t, resp)
 	assert.Equal(t, 0, engineA.callCount)
 	assert.Equal(t, 0, engineB.callCount)
