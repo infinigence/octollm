@@ -3,9 +3,11 @@ package image_url_fetch
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -364,6 +366,21 @@ func isDataURL(u string) bool {
 	return strings.HasPrefix(strings.ToLower(u), "data:")
 }
 
+// validateRemoteImageURL rejects URLs that cannot be fetched over HTTP.
+func validateRemoteImageURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if u.Host == "" {
+		return errors.New("missing host")
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("unsupported scheme %q", u.Scheme)
+	}
+	return nil
+}
+
 func (e *ImageURLFetchEngine) fetchRemoteImage(ctx context.Context, url string, m *metrics.M) (mediaType string, rawBase64 string, decodedBytes int64, fromCache bool, err error) {
 	maxAttempts := e.retryCount + 1
 	if maxAttempts < 1 {
@@ -404,9 +421,12 @@ func (e *ImageURLFetchEngine) fetchRemoteImageOnce(ctx context.Context, url stri
 		}
 	}
 
+	if err := validateRemoteImageURL(url); err != nil {
+		return "", "", 0, false, fmt.Errorf("%w: GET %q: %w", ErrImageInvalidURL, url, err)
+	}
 	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", "", 0, false, fmt.Errorf("%w: GET %q: %w", ErrImageDownload, url, err)
+		return "", "", 0, false, fmt.Errorf("%w: GET %q: %w", ErrImageInvalidURL, url, err)
 	}
 
 	httpStart := time.Now()
@@ -416,7 +436,7 @@ func (e *ImageURLFetchEngine) fetchRemoteImageOnce(ctx context.Context, url stri
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", "", 0, false, fmt.Errorf("%w: GET %q: HTTP %d", ErrImageDownload, url, resp.StatusCode)
+		return "", "", 0, false, fmt.Errorf("%w: %w", ErrImageDownload, &UpstreamStatusError{URL: url, Status: resp.StatusCode})
 	}
 
 	maxBytesPerURL := e.maxBytesPerURL
