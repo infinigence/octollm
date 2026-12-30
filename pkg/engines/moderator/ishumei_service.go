@@ -139,6 +139,8 @@ func (s *IshumeiModeratorService) Allow(ctx context.Context, text []rune) error 
 		}
 	}()
 
+	tokenID := uuid.NewString()
+
 	payload, err := json.Marshal(ishumeiRequest{
 		AccessKey: s.accessKey,
 		AppID:     s.appID,
@@ -146,18 +148,18 @@ func (s *IshumeiModeratorService) Allow(ctx context.Context, text []rune) error 
 		Type:      s.typ,
 		Data: ishumeiRequestData{
 			Text:    string(text),
-			TokenID: uuid.NewString(),
+			TokenID: tokenID,
 		},
 	})
 	if err != nil {
-		slog.ErrorContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] marshal request: %v", err))
+		slog.ErrorContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] marshal request: %v, token_id: %s", err, tokenID))
 		result, status = ModerationResultNil, ModerationRequestFailed
 		return fmt.Errorf("%w: marshal request: %v", ErrModerationAPIFailed, err)
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.apiURL, bytes.NewReader(payload))
 	if err != nil {
-		slog.ErrorContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] build request: %v", err))
+		slog.ErrorContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] build request: %v, token_id: %s", err, tokenID))
 		result, status = ModerationResultNil, ModerationRequestFailed
 		return fmt.Errorf("%w: build request: %v", ErrModerationAPIFailed, err)
 	}
@@ -165,27 +167,27 @@ func (s *IshumeiModeratorService) Allow(ctx context.Context, text []rune) error 
 
 	resp, err := s.client.Do(httpReq)
 	if err != nil {
-		slog.ErrorContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] call ishumei API: %v", err))
+		slog.ErrorContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] call ishumei API: %v, token_id: %s", err, tokenID))
 		result, status = ModerationResultNil, ModerationRequestFailed
 		return fmt.Errorf("%w: call ishumei API: %v", ErrModerationAPIFailed, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		slog.WarnContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] ishumei API returned status: %d", resp.StatusCode))
+		slog.WarnContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] ishumei API returned status: %d, token_id: %s", resp.StatusCode, tokenID))
 		result, status = ModerationResultNil, ModerationRequestFailed
 		return fmt.Errorf("%w: ishumei API returned status: %d", ErrModerationAPIFailed, resp.StatusCode)
 	}
 
 	var ishumeiResp ishumeiResponse
 	if err := json.NewDecoder(resp.Body).Decode(&ishumeiResp); err != nil {
-		slog.ErrorContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] decode response: %v", err))
+		slog.ErrorContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] decode response: %v, token_id: %s", err, tokenID))
 		result, status = ModerationResultNil, ModerationRequestFailed
 		return fmt.Errorf("%w: decode response: %v", ErrModerationAPIFailed, err)
 	}
 
 	if ishumeiResp.Code != ishumeiCodeSuccess {
-		slog.WarnContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] ishumei API returned code: %d, message: %s", ishumeiResp.Code, ishumeiResp.Message))
+		slog.WarnContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] ishumei API returned code: %d, message: %s, token_id: %s, request_id: %s", ishumeiResp.Code, ishumeiResp.Message, tokenID, ishumeiResp.RequestID))
 		result, status = ModerationResultNil, ModerationRequestFailed
 		return fmt.Errorf("%w: ishumei API returned code: %d, message: %s", ErrModerationAPIFailed, ishumeiResp.Code, ishumeiResp.Message)
 	}
@@ -193,8 +195,8 @@ func (s *IshumeiModeratorService) Allow(ctx context.Context, text []rune) error 
 	block := ishumeiResp.RiskLevel == ishumeiRiskLevelReject ||
 		(ishumeiResp.RiskLevel == ishumeiRiskLevelReview && s.blockReview)
 	if block {
-		slog.InfoContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] content blocked, riskLevel: %s, riskLabel1: %s, riskLabel2: %s, riskLabel3: %s",
-			ishumeiResp.RiskLevel, ishumeiResp.RiskLabel1, ishumeiResp.RiskLabel2, ishumeiResp.RiskLabel3))
+		slog.InfoContext(ctx, fmt.Sprintf("[IshumeiModeratorService.Allow] content blocked, token_id: %s, request_id: %s, riskLevel: %s, riskLabel1: %s, riskLabel2: %s, riskLabel3: %s",
+			tokenID, ishumeiResp.RequestID, ishumeiResp.RiskLevel, ishumeiResp.RiskLabel1, ishumeiResp.RiskLabel2, ishumeiResp.RiskLabel3))
 		result, status = ModerationResultBlocked, ModerationRequestSuccess
 		return fmt.Errorf("%w: Ishumei riskLevel=%s label1=%s label2=%s label3=%s",
 			ErrModerationBlocked, ishumeiResp.RiskLevel, ishumeiResp.RiskLabel1, ishumeiResp.RiskLabel2, ishumeiResp.RiskLabel3)

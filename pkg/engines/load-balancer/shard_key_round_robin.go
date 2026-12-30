@@ -248,7 +248,7 @@ func (l *ShardKeyWeightedRoundRobin) Process(req *octollm.Request) (*octollm.Res
 				cacheAwareRouteCounter.WithLabelValues(string(expectKind), string(lastActualKind), modelName, lastN).Inc()
 				return lastRealResp, lastRealErr
 			}
-			return nil, fmt.Errorf("no backend engine available")
+			return nil, ErrNoAvailableEndpoint
 		}
 		selected := selection.shardKeyRoundRobinBackend
 		n, eng := selected.name, selected.engine
