@@ -554,3 +554,95 @@ func TestImageURLFetchEngine_claudeTopLevelAndToolResult(t *testing.T) {
 	require.NoError(t, json.Unmarshal(secondImg.Source.Data, &secondData))
 	require.Equal(t, wantB64, secondData)
 }
+
+func TestImageURLFetchEngine_metricsCarryPairID(t *testing.T) {
+	t.Parallel()
+	pngBytes := []byte{0x89, 0x50, 0x4e, 0x47}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	t.Cleanup(srv.Close)
+
+	raw := []byte(fmt.Sprintf(`{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":%q}}]}]}`, srv.URL+"/x"))
+	next := octollm.EngineFunc(func(req *octollm.Request) (*octollm.Response, error) {
+		return octollm.NewNonStreamResponse(200, nil, octollm.NewBodyFromBytes([]byte(`{}`), nil)), nil
+	})
+	reg := prometheus.NewRegistry()
+	met, err := metrics.New(reg)
+	require.NoError(t, err)
+	eng, err := NewImageURLFetchEngine(ImageURLFetchConfig{
+		Next:       next,
+		HTTPClient: srv.Client(),
+		Timeout:    5 * time.Second,
+		CacheMode:  CacheModeTelemetry,
+		Metrics:    met,
+		PairIDFunc: func(ctx context.Context) string { return "p1-pair-d1" },
+	})
+	require.NoError(t, err)
+
+	for i := 0; i < 2; i++ {
+		u := octollm.NewRequest(httptest.NewRequest(http.MethodPost, "/", nil), octollm.APIFormatChatCompletions)
+		u.Body = octollm.NewBodyFromBytes(raw, testChatBodyParser)
+		_, err = eng.Process(u)
+		require.NoError(t, err)
+	}
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	require.NotEmpty(t, families)
+	for _, fam := range families {
+		require.NotEmpty(t, fam.GetMetric(), fam.GetName())
+		for _, m := range fam.GetMetric() {
+			var got string
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "pair_id" {
+					got = lp.GetValue()
+				}
+			}
+			require.Equal(t, "p1-pair-d1", got, fam.GetName())
+		}
+	}
+}
+
+func TestImageURLFetchEngine_metricsEmptyPairIDWithoutResolver(t *testing.T) {
+	t.Parallel()
+	pngBytes := []byte{0x89, 0x50, 0x4e, 0x47}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	t.Cleanup(srv.Close)
+
+	raw := []byte(fmt.Sprintf(`{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":%q}}]}]}`, srv.URL+"/x"))
+	next := octollm.EngineFunc(func(req *octollm.Request) (*octollm.Response, error) {
+		return octollm.NewNonStreamResponse(200, nil, octollm.NewBodyFromBytes([]byte(`{}`), nil)), nil
+	})
+	reg := prometheus.NewRegistry()
+	met, err := metrics.New(reg)
+	require.NoError(t, err)
+	eng, err := NewImageURLFetchEngine(ImageURLFetchConfig{
+		Next:       next,
+		HTTPClient: srv.Client(),
+		Timeout:    5 * time.Second,
+		Metrics:    met,
+	})
+	require.NoError(t, err)
+	u := octollm.NewRequest(httptest.NewRequest(http.MethodPost, "/", nil), octollm.APIFormatChatCompletions)
+	u.Body = octollm.NewBodyFromBytes(raw, testChatBodyParser)
+	_, err = eng.Process(u)
+	require.NoError(t, err)
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	require.NotEmpty(t, families)
+	for _, fam := range families {
+		for _, m := range fam.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "pair_id" {
+					require.Equal(t, "", lp.GetValue(), fam.GetName())
+				}
+			}
+		}
+	}
+}
